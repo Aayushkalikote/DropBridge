@@ -2,6 +2,7 @@
 //!
 //! Protocol (as spoken by macOS 26 sharingd): HTTPS on AWDL, chunked request bodies,
 //! `POST /Discover` -> name, `POST /Ask` -> accept, `POST /Upload` -> dvzip/cpio stream.
+//! A shared link comes as an `/Ask` with URL strings in `Items`, no `Files`, and no `/Upload`.
 
 use std::future::Future;
 use std::io;
@@ -111,7 +112,13 @@ async fn handle<S: AsyncRead + tokio::io::AsyncWrite + Unpin>(stream: S, rx: &Re
             "/Ask" => {
                 let ask = body.read_all(&mut conn).await?;
                 log_ask(&ask, &rx.name);
-                (200, plist_bytes(plist_dict(&[("ReceiverComputerName", &rx.name), ("ReceiverModelName", &rx.model)]))?)
+                match forward_links(&ask_links(&ask), rx).await {
+                    Ok(()) => (200, plist_bytes(plist_dict(&[("ReceiverComputerName", &rx.name), ("ReceiverModelName", &rx.model)]))?),
+                    Err(e) => {
+                        log::warn!("link to {} not sent: {e:#}", rx.name);
+                        (403, Vec::new()) // the sender shows the share as declined
+                    }
+                }
             }
             "/Upload" => match upload(&req, &mut body, &mut conn, rx).await {
                 Ok(()) => (200, Vec::new()),
@@ -147,12 +154,63 @@ async fn upload<R: AsyncBufRead + Unpin>(
     let result = async {
         tokio::fs::create_dir_all(&dir).await?;
         let files = receive(&ctype, body, conn, &dir).await?;
+        let root = dir.clone();
+        let files = tokio::task::spawn_blocking(move || archive::zip_folders(&root, files)).await??;
         log::info!("received {} file(s) for {}, forwarding", files.len(), rx.name);
         (rx.forward)(files).await
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
     result
+}
+
+/// Sends a link-only Ask's URLs to the phone as a small text file (rqs_lib can only send files);
+/// resolves when the phone accepted it. Nothing to do when the Ask announces files.
+async fn forward_links(links: &[String], rx: &Receiver) -> Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(first) = links.first() else { return Ok(()) };
+    let dir = rx.spool.join(format!("link-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let file = dir.join(format!("Link - {}.txt", link_host(first)));
+    let result = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        tokio::fs::write(&file, links.join("\n") + "\n").await?;
+        log::info!("forwarding {} link(s) to {}", links.len(), rx.name);
+        (rx.forward)(vec![file]).await
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    result
+}
+
+/// URLs in a link-only Ask; empty when it announces files (an `/Upload` follows).
+fn ask_links(body: &[u8]) -> Vec<String> {
+    let Ok(plist::Value::Dictionary(d)) = plist::from_bytes::<plist::Value>(body) else { return Vec::new() };
+    if d.get("Files").and_then(|v| v.as_array()).is_some_and(|f| !f.is_empty()) {
+        return Vec::new();
+    }
+    let items = d.get("Items").and_then(|v| v.as_array()).into_iter().flatten();
+    items.filter_map(|v| v.as_string()).map(|u| trim_encoded_space(u.trim()).to_string()).filter(|u| !u.is_empty()).collect()
+}
+
+/// Drops encoded whitespace some apps leave at the end of a shared URL ("…/page%0A", from WhatsApp).
+fn trim_encoded_space(mut url: &str) -> &str {
+    while let Some(rest) = ["%0A", "%0D", "%20", "%09"].iter().find_map(|e| {
+        let cut = url.len().checked_sub(3)?;
+        url.get(cut..).filter(|t| t.eq_ignore_ascii_case(e)).map(|_| &url[..cut])
+    }) {
+        url = rest.trim_end();
+    }
+    url
+}
+
+/// "https://www.example.com:8080/a" -> "example.com", safe for a file name.
+fn link_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default().split(':').next().unwrap_or_default();
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let host: String = host.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-').take(60).collect();
+    if host.is_empty() { "link".into() } else { host }
 }
 
 async fn receive<R: AsyncBufRead + Unpin>(
@@ -317,6 +375,7 @@ impl Body {
 async fn respond<W: tokio::io::AsyncWrite + Unpin>(w: &mut W, status: u16, body: &[u8], close: bool) -> Result<()> {
     let reason = match status {
         200 => "OK",
+        403 => "Forbidden",
         404 => "Not Found",
         _ => "Internal Server Error",
     };
@@ -353,4 +412,38 @@ fn log_ask(body: &[u8], to: &str) {
     let from = d.get("SenderComputerName").and_then(|v| v.as_string()).unwrap_or("?");
     let files = d.get("Files").and_then(|v| v.as_array()).map_or(0, Vec::len);
     log::info!("{from} wants to send {files} file(s) to {to}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(pairs: Vec<(&str, plist::Value)>) -> Vec<u8> {
+        let d: plist::Dictionary = pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        plist_bytes(d).unwrap()
+    }
+
+    fn strings(v: &[&str]) -> plist::Value {
+        plist::Value::Array(v.iter().map(|s| plist::Value::String(s.to_string())).collect())
+    }
+
+    #[test]
+    fn links_only_from_link_asks() {
+        let links = ask_links(&ask(vec![("Items", strings(&["https://example.com/a%0A", "  https://b.org  ", ""]))]));
+        assert_eq!(links, ["https://example.com/a", "https://b.org"]);
+        let file = plist::Value::Dictionary(plist_dict(&[("FileName", "a.jpg")]));
+        assert!(ask_links(&ask(vec![("Files", plist::Value::Array(vec![file])), ("Items", strings(&["https://x.com"]))])).is_empty());
+        assert!(ask_links(&ask(vec![("Items", "https://x.com".into())])).is_empty());
+        assert!(ask_links(b"not a plist").is_empty());
+    }
+
+    #[test]
+    fn link_names() {
+        assert_eq!(link_host("https://www.example.com:8080/a?b#c"), "example.com");
+        assert_eq!(link_host("http://user:pw@host.org"), "host.org");
+        assert_eq!(link_host("https://../../etc"), ".."); // only ever a file name, after "Link - "
+        assert_eq!(link_host("https://"), "link");
+        assert_eq!(trim_encoded_space("https://a.io/x%0d%0A%20"), "https://a.io/x");
+        assert_eq!(trim_encoded_space("https://a.io/%0Ax"), "https://a.io/%0Ax");
+    }
 }
