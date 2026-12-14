@@ -5,26 +5,28 @@ mod airdrop;
 mod archive;
 mod bonjour;
 mod discovery;
+mod inbound;
 mod names;
 mod qr;
 mod tls;
 mod update;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use rqs_lib::channel::{ChannelAction, ChannelDirection, ChannelMessage, TransferType};
-use rqs_lib::{DeviceType, OutboundPayload, SendInfo, State, Visibility, RQS};
+use rqs_lib::channel::{ChannelDirection, ChannelMessage};
+use rqs_lib::{OutboundPayload, SendInfo, State, Visibility, RQS};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-/// TXT flags sharingd accepts for a non-Apple receiver (OpenDrop's default).
-const AIRDROP_FLAGS: u32 = 0x88;
+/// TXT flags sharingd accepts for a non-Apple receiver: OpenDrop's default (0x88) plus
+/// SUPPORTS_URL (0x01). Without it a shared link is announced as a .webloc that is never uploaded.
+const AIRDROP_FLAGS: u32 = 0x89;
 /// How long Finder may wait for the phone's owner to accept.
 const SEND_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -127,7 +129,7 @@ async fn main() -> Result<()> {
     let mut disc = discovery::start(qr)?;
     let mut names = names::Names::load(names_path);
     let (learn_tx, mut learned) = mpsc::channel(8);
-    tokio::spawn(inbound(rqs.message_sender.clone(), opts.auto_accept, learn_tx));
+    tokio::spawn(inbound::run(rqs.message_sender.clone(), opts.auto_accept, learn_tx));
     tokio::spawn(update::watch(support.join("update-notified")));
     log::info!("dropbridge running; waiting for Quick Share devices on this network");
 
@@ -297,71 +299,6 @@ async fn send_files(
         }
     };
     tokio::time::timeout(SEND_TIMEOUT, wait).await.context("no answer from the phone")?
-}
-
-/// Android -> Mac: ask before accepting, notify when saved.
-async fn inbound(msgs: broadcast::Sender<ChannelMessage>, auto_accept: bool, learn: mpsc::Sender<(std::net::Ipv4Addr, String)>) {
-    let mut rx = msgs.subscribe();
-    let mut asked = HashSet::new();
-    loop {
-        let m = match rx.recv().await {
-            Ok(m) => m,
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(_) => return,
-        };
-        if m.direction != ChannelDirection::LibToFront || m.rtype != Some(TransferType::Inbound) {
-            continue;
-        }
-        let meta = m.meta.clone().unwrap_or_default();
-        let from = meta.source.as_ref().map_or("A device".to_string(), |s| s.name.clone());
-        let files = meta.files.clone().unwrap_or_default();
-        // Inbound ids are the sender's "ip:port"; a sender always includes its name.
-        // Computers are skipped: they never show in AirDrop, and their name would stick to the IP.
-        if let (Some(src), Some(Ok(ip))) = (&meta.source, m.id.split(':').next().map(str::parse)) {
-            if src.device_type != DeviceType::Laptop {
-                let _ = learn.try_send((ip, src.name.clone()));
-            }
-        }
-        match m.state {
-            Some(State::WaitingForUserConsent) if asked.insert(m.id.clone()) => {
-                let msgs = msgs.clone();
-                tokio::spawn(async move {
-                    let pin = meta.pin_code.unwrap_or_default();
-                    let ok = auto_accept
-                        || ask(&format!("{from} wants to send you:\n\n{}\n\nPIN: {pin}", files.join("\n"))).await;
-                    let action = if ok { ChannelAction::AcceptTransfer } else { ChannelAction::RejectTransfer };
-                    let _ = msgs.send(ChannelMessage {
-                        id: m.id,
-                        direction: ChannelDirection::FrontToLib,
-                        action: Some(action),
-                        ..Default::default()
-                    });
-                });
-            }
-            Some(State::Finished) => {
-                asked.remove(&m.id);
-                notify("Quick Share", &format!("Received {} file(s) from {from}", files.len())).await;
-            }
-            Some(State::Rejected | State::Cancelled | State::Disconnected) => {
-                asked.remove(&m.id);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Accept/Decline dialog; text is passed as an argument so it needs no escaping.
-async fn ask(text: &str) -> bool {
-    let out = tokio::process::Command::new("/usr/bin/osascript")
-        .args([
-            "-e", "on run argv",
-            "-e", r#"display dialog (item 1 of argv) with title "Quick Share" buttons {"Decline", "Accept"} default button "Accept" giving up after 60"#,
-            "-e", "end run",
-            text,
-        ])
-        .output()
-        .await;
-    matches!(out, Ok(o) if String::from_utf8_lossy(&o.stdout).contains("button returned:Accept"))
 }
 
 async fn notify(title: &str, text: &str) {
