@@ -143,6 +143,102 @@ impl CpioExtractor {
     }
 }
 
+/// Quick Share has no folders: each top-level folder under `root` becomes one stored (uncompressed)
+/// `<folder>.zip` there, with its structure kept. Loose files stay as they are, so photos still
+/// land in the phone's gallery. A folder too big for a plain (non-Zip64) zip stays loose files.
+pub fn zip_folders(root: &Path, files: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let mut folders: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for f in files {
+        let mut parts = f.strip_prefix(root)?.components();
+        match (parts.next(), parts.next()) {
+            (Some(Component::Normal(top)), Some(_)) => match folders.iter_mut().find(|(t, _)| t == top) {
+                Some((_, fs)) => fs.push(f),
+                None => folders.push((top.into(), vec![f])),
+            },
+            _ => out.push(f),
+        }
+    }
+    for (top, files) in folders {
+        let mut zip = root.join(&top).into_os_string();
+        zip.push(".zip");
+        let zip = PathBuf::from(zip);
+        if !zip.exists() && write_zip(&zip, root, &files)? {
+            out.push(zip);
+        } else {
+            out.extend(files);
+        }
+    }
+    Ok(out)
+}
+
+/// Writes `files` (named relative to `root`) as a stored zip. False if it needs Zip64.
+fn write_zip(path: &Path, root: &Path, files: &[PathBuf]) -> Result<bool> {
+    let mut entries = Vec::new();
+    let mut total = 22u64;
+    for f in files {
+        let name = f.strip_prefix(root)?.to_str().context("non-UTF-8 file name")?.to_string();
+        let size = fs::metadata(f)?.len();
+        total += 30 + 46 + 2 * name.len() as u64 + size;
+        entries.push((f, name, size as u32));
+    }
+    if entries.len() > 0xFFFF || total > u32::MAX as u64 {
+        return Ok(false);
+    }
+    let (time, date) = dos_now();
+    let mut out = std::io::BufWriter::new(File::create(path)?);
+    let mut central = Vec::new();
+    let mut offset = 0u32;
+    for (f, name, size) in entries {
+        // CRC first: Android's java.util.zip can't read stored entries with a trailing data descriptor.
+        let mut crc = flate2::Crc::new();
+        let mut r = File::open(f)?;
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = r.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            crc.update(&buf[..n]);
+        }
+        // version 2.0, UTF-8 names (bit 11), stored
+        let common = [&20u16.to_le_bytes()[..], &0x0800u16.to_le_bytes(), &0u16.to_le_bytes(), &time.to_le_bytes(), &date.to_le_bytes(),
+            &crc.sum().to_le_bytes(), &size.to_le_bytes(), &size.to_le_bytes(), &(name.len() as u16).to_le_bytes(), &0u16.to_le_bytes()]
+        .concat();
+        out.write_all(&0x04034b50u32.to_le_bytes())?;
+        out.write_all(&common)?;
+        out.write_all(name.as_bytes())?;
+        std::io::copy(&mut File::open(f)?, &mut out)?;
+        central.extend_from_slice(&0x02014b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // made by
+        central.extend_from_slice(&common);
+        central.extend_from_slice(&[0; 8]); // comment length, disk, internal and external attributes
+        central.extend_from_slice(&[0; 2]);
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+        offset += 30 + name.len() as u32 + size;
+    }
+    let n = (files.len() as u16).to_le_bytes();
+    out.write_all(&central)?;
+    out.write_all(&[&0x06054b50u32.to_le_bytes()[..], &[0; 4], &n, &n, &(central.len() as u32).to_le_bytes(), &offset.to_le_bytes(), &[0; 2]].concat())?;
+    out.flush()?;
+    Ok(true)
+}
+
+/// Current local time as MS-DOS (time, date), as zip stores it.
+fn dos_now() -> (u16, u16) {
+    // SAFETY: time(NULL) and localtime_r with valid pointers.
+    let tm = unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    let time = (tm.tm_hour << 11 | tm.tm_min << 5 | (tm.tm_sec / 2)) as u16;
+    let date = ((tm.tm_year - 80).max(0) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday) as u16;
+    (time, date)
+}
+
 fn octal(field: &[u8]) -> Result<u64> {
     let s = std::str::from_utf8(field)?;
     u64::from_str_radix(s, 8).with_context(|| format!("bad octal field {s:?}"))
@@ -218,6 +314,24 @@ mod tests {
         x.feed(&ar[..ar.len() - 2]).unwrap();
         assert!(x.finish().is_err());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn folders_become_stored_zips() {
+        let root = tmp("zip");
+        for (p, data) in [("a.jpg", "photo"), ("Trip/x.txt", "x"), ("Trip/sub/y.txt", "yy"), ("Notes/n.md", "n")] {
+            fs::create_dir_all(root.join(p).parent().unwrap()).unwrap();
+            fs::write(root.join(p), data).unwrap();
+        }
+        let files = ["a.jpg", "Trip/x.txt", "Trip/sub/y.txt", "Notes/n.md"].map(|p| root.join(p)).to_vec();
+        let out = zip_folders(&root, files).unwrap();
+        assert_eq!(out, vec![root.join("a.jpg"), root.join("Trip.zip"), root.join("Notes.zip")]);
+        let x = root.join("unzipped");
+        let ok = std::process::Command::new("/usr/bin/unzip").arg("-q").arg(root.join("Trip.zip")).arg("-d").arg(&x).status().unwrap();
+        assert!(ok.success());
+        assert_eq!(fs::read_to_string(x.join("Trip/sub/y.txt")).unwrap(), "yy");
+        assert_eq!(fs::read_to_string(x.join("Trip/x.txt")).unwrap(), "x");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

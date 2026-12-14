@@ -47,8 +47,8 @@ If macOS asks about **local network** access, click **Allow**.
 
 | From → To | How |
 | --- | --- |
-| **Mac → Android** | Finder → **AirDrop** → drop files on the phone → accept on the phone |
-| **Android → Mac** | Share → **Quick Share** → pick the Mac → **Accept** on the Mac (files go to `~/Downloads`) |
+| **Mac → Android** | Finder → **AirDrop** → drop files on the phone → accept on the phone. Folders arrive as one `.zip` each; links (Share → AirDrop) arrive as a small text file. |
+| **Android → Mac** | Share → **Quick Share** → pick the Mac → **Accept** on the Mac (files go to `~/Downloads`). **Accept & Show** also shows the file in Finder. Links, text and Wi-Fi passwords are copied to the clipboard; **Accept & Open** also opens a web link. |
 
 Keep the phone **unlocked**: Android hides Quick Share while the screen is off.
 
@@ -118,7 +118,7 @@ To use an option, run `brew services stop dropbridge` and start `dropbridge` wit
 
 - **Same Wi-Fi only.** macOS doesn't let apps use Quick Share's Bluetooth or Wi-Fi Direct modes.
 - **Mac ↔ Android only.** iOS doesn't let apps add devices to an iPhone's AirDrop list.
-- **Folders arrive as separate files.** Quick Share has no folders.
+- **Folders arrive as zips.** Quick Share has no folders, so each folder goes as one `.zip`. Folders over 4 GB arrive as separate files.
 - **Unofficial.** Neither Apple nor Google supports it, so an OS update can break it.
 
 </details>
@@ -146,6 +146,21 @@ RUST_LOG=dropbridge=debug cargo run --release
 </details>
 
 ## Changelog
+
+<details>
+<summary><b>v0.2.0</b></summary>
+
+### v0.2.0
+
+- Security: Incoming Quick Share files whose names could leave the download folder (such as "../file" or "/Users/you/.zshrc") are declined, also with `--auto-accept`.
+- Feature: Links, text and Wi-Fi networks shared from Android are copied to the clipboard instead of being lost with "Received 0 file(s)". A Wi-Fi share copies just the password. **Accept & Open** also opens a web link (http and https only).
+- Feature: Links shared to a phone over AirDrop (for example Safari → Share → AirDrop) reach it as a small text file named after the site, instead of showing "Sent" while nothing arrived. Trailing encoded line breaks, which WhatsApp leaves on links, are removed.
+- Feature: Folders AirDropped to a phone arrive as one zip each (for example "Trip.zip"), with their structure kept, instead of as loose files. Loose files still arrive one by one, so photos land in the gallery.
+- Feature: The Quick Share dialog has an **Accept & Show** button that shows the received file in Finder.
+- Enhancement: The "received" notification names the file, for example "Received photo.jpg and 2 more from Pixel 8".
+- Enhancement: The Quick Share dialog keeps long file lists and text short.
+
+</details>
 
 <details>
 <summary><b>v0.1.2</b></summary>
