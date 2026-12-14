@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # These share digest/elliptic-curve versions, so they only build when bumped together.
+      rustcrypto:
+        patterns: ["aes-gcm", "hkdf", "hmac", "p256", "sha2"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

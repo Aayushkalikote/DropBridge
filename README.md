@@ -148,6 +148,15 @@ RUST_LOG=dropbridge=debug cargo run --release
 ## Changelog
 
 <details>
+<summary><b>v0.2.1</b></summary>
+
+### v0.2.1
+
+- Enhancement: Updated the sha2, hkdf, p256 and qrcode libraries to their latest versions.
+
+</details>
+
+<details>
 <summary><b>v0.2.0</b></summary>
 
 ### v0.2.0
