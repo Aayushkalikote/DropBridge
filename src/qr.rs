@@ -11,7 +11,7 @@ use aes_gcm::{Aes128Gcm, Nonce};
 use anyhow::{Context, Result};
 use base64::Engine;
 use hkdf::Hkdf;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use sha2::Sha256;
 
 pub struct Key {
@@ -74,7 +74,7 @@ pub fn load(dir: &Path) -> Result<Key> {
         }
     };
     let mut data = vec![0, 0];
-    data.extend_from_slice(secret.public_key().to_encoded_point(true).as_bytes());
+    data.extend_from_slice(secret.public_key().to_sec1_point(true).as_bytes());
     std::fs::create_dir_all(dir)?;
     std::fs::write(&path, &data).with_context(|| format!("writing {}", path.display()))?;
     Ok(Key::new(data))
