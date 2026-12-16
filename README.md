@@ -7,6 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/Aayushkalikote/DropBridge?include_prereleases)](https://github.com/Aayushkalikote/DropBridge/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 ![macOS](https://img.shields.io/badge/macOS-26%2B-black?logo=apple)
+[![GitHub stars](https://img.shields.io/github/stars/Aayushkalikote/DropBridge)](https://github.com/Aayushkalikote/DropBridge/stargazers)
 
 https://github.com/user-attachments/assets/9e5c04db-2abf-4916-bfa1-65eecae10b17
 
@@ -145,6 +146,13 @@ RUST_LOG=dropbridge=debug cargo run --release
 
 </details>
 
+## 💛 Support DropBridge
+
+DropBridge is free and open source. If it saves you time, you can help keep it going:
+
+- ⭐ [Star the repo](https://github.com/Aayushkalikote/DropBridge): it's free and helps other people find DropBridge.
+- 🍵 [Buy me a chiya](https://www.patreon.com/cw/AayushKalikote): Nepali milk tea, from $3 a month on Patreon.
+
 ## Changelog
 
 <details>
@@ -153,6 +161,7 @@ RUST_LOG=dropbridge=debug cargo run --release
 ### v0.2.1
 
 - Enhancement: Updated the sha2, hkdf, p256 and qrcode libraries to their latest versions.
+- Docs: The README has a Support section with a Patreon link, and explains the license in plain words. The repository has a Sponsor button.
 
 </details>
 
@@ -210,4 +219,12 @@ RUST_LOG=dropbridge=debug cargo run --release
 
 ## License
 
-GPL-3.0-only. AirDrop is a trademark of Apple Inc. Quick Share is a trademark of Google LLC and Samsung Electronics. DropBridge isn't affiliated with any of them.
+DropBridge is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-only). In short:
+
+- You can use, study, change and share it for free, also at work.
+- If you share a changed version, share its source code under the same license.
+- It comes without any warranty.
+
+The [LICENSE](LICENSE) file has the full terms.
+
+AirDrop is a trademark of Apple Inc. Quick Share is a trademark of Google LLC and Samsung Electronics. DropBridge isn't affiliated with any of them.
