@@ -2,12 +2,15 @@
 //! appears in Android's Quick Share sheet.
 
 mod airdrop;
+mod app;
 mod archive;
 mod bonjour;
 mod discovery;
 mod inbound;
+mod menu;
 mod names;
 mod qr;
+mod settings;
 mod tls;
 mod update;
 
@@ -38,17 +41,23 @@ USAGE: dropbridge [--auto-accept] [--download-dir <path>] [--test-peer]
        dropbridge qr [<file>...]
                               show a QR code to scan on a phone that doesn't show up in AirDrop;
                               with files, send them as soon as the phone has scanned it
+       dropbridge menu        show the menu bar icon and open the menu (starts DropBridge if needed)
+       dropbridge install-app add DropBridge.app to ~/Applications; opening it runs `dropbridge menu`
 
   --auto-accept          accept incoming Quick Share files without asking
   --download-dir <path>  where incoming files go (default: ~/Downloads)
   --test-peer            also show a \"dropbridge test\" device in AirDrop that saves
                          what you drop on it to the download folder (checks the AirDrop half)
 
+The menu bar icon changes the same settings; options given here win for this run.
+
 The phone must be on the same Wi-Fi as this Mac with Quick Share visible to Everyone.";
 
 struct Options {
     doctor: bool,
     qr: bool,
+    menu: bool,
+    install_app: bool,
     /// `qr <file>...`: what to send to the phone that scans the code.
     files: Vec<PathBuf>,
     auto_accept: bool,
@@ -57,12 +66,14 @@ struct Options {
 }
 
 fn parse_args() -> Result<Options> {
-    let mut o = Options { doctor: false, qr: false, files: Vec::new(), auto_accept: false, download_dir: None, test_peer: false };
+    let mut o = Options { doctor: false, qr: false, menu: false, install_app: false, files: Vec::new(), auto_accept: false, download_dir: None, test_peer: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "doctor" => o.doctor = true,
             "qr" => o.qr = true,
+            "menu" => o.menu = true,
+            "install-app" => o.install_app = true,
             "--auto-accept" => o.auto_accept = true,
             "--test-peer" => o.test_peer = true,
             "--download-dir" => o.download_dir = Some(args.next().context("--download-dir needs a path")?.into()),
@@ -95,8 +106,7 @@ impl Drop for Peer {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let opts = parse_args()?;
     if std::env::var_os("RUST_LOG").is_none() {
         // `qr` starts rqs invisible, which makes mdns_sd log a harmless "cannot find such service".
@@ -107,38 +117,108 @@ async fn main() -> Result<()> {
 
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME not set")?);
     let support = home.join("Library/Application Support/dropbridge");
-    let names_path = support.join("names.tsv");
+    let rt = tokio::runtime::Runtime::new()?;
     let qr = qr::load(&support)?;
     if opts.qr {
-        return show_qr(qr, opts.files).await;
+        return rt.block_on(show_qr(qr, opts.files));
     }
     if opts.doctor {
-        return doctor(names::Names::load(names_path), qr).await;
+        return rt.block_on(doctor(names::Names::load(support.join("names.tsv")), qr));
     }
+    std::fs::create_dir_all(&support)?;
+    settings::load(support.join("settings"));
+    if opts.install_app {
+        return app::install(&home);
+    }
+    if opts.menu {
+        return app::show_menu(&support);
+    }
+    // `dropbridge menu` signals SIGUSR1, which would kill this process before serve() handles it.
+    // SAFETY: setting a signal to ignored; tokio's handler replaces it later.
+    unsafe { libc::signal(libc::SIGUSR1, libc::SIG_IGN) };
+    // Held for the life of the process (main never returns); closes on exec for restarts.
+    let Some(_lock) = app::claim(&support)? else {
+        let pid = app::running(&support).map_or_else(String::new, |p| format!(" (pid {p})"));
+        bail!("DropBridge is already running{pid}. To open its menu: dropbridge menu");
+    };
+    if opts.auto_accept {
+        settings::set_for_run(|s| s.auto_accept = true);
+    }
+    if let Some(dir) = opts.download_dir {
+        settings::set_for_run(|s| s.download_dir = Some(dir));
+    }
+
+    let mtm = objc2::MainThreadMarker::new().context("dropbridge must start on the main thread")?;
+    let (commands, commands_rx) = mpsc::unbounded_channel();
+    let qr_url = qr.url();
+    let test_peer = opts.test_peer;
+    // AppKit needs the main thread for the menu bar, so the service runs on this one.
+    std::thread::spawn(move || {
+        let code = match rt.block_on(serve(home, support, qr, test_peer, commands_rx)) {
+            Ok(true) => restart(),
+            Ok(false) => 0,
+            Err(e) => {
+                eprintln!("Error: {e:?}");
+                1
+            }
+        };
+        std::process::exit(code);
+    });
+    menu::run(mtm, commands, &qr_url)
+}
+
+/// Starts this binary again with the same arguments, to pick up changed settings.
+fn restart() -> i32 {
+    use std::os::unix::process::CommandExt;
+    log::info!("restarting");
+    let err = match std::env::current_exe() {
+        Ok(exe) => std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec(),
+        Err(e) => e,
+    };
+    log::error!("could not restart: {err}");
+    1
+}
+
+/// The service: runs until stopped. Ok(true) asks for a restart.
+async fn serve(
+    home: PathBuf,
+    support: PathBuf,
+    qr: qr::Key,
+    test_peer: bool,
+    mut commands: mpsc::UnboundedReceiver<menu::Command>,
+) -> Result<bool> {
     let tls = tls::acceptor(&support)?;
     let spool = home.join("Library/Caches/dropbridge");
     if bonjour::awdl_address().is_none() {
         bail!("awdl0 is not available; AirDrop needs Wi-Fi turned on");
     }
 
-    let downloads = opts.download_dir.clone().unwrap_or_else(|| home.join("Downloads"));
-    let _test = if opts.test_peer { Some(test_peer(downloads, &tls, &spool)?) } else { None };
+    let download_dir = settings::get().download_dir;
+    let downloads = download_dir.clone().unwrap_or_else(|| home.join("Downloads"));
+    let _test = if test_peer { Some(self::test_peer(downloads, &tls, &spool)?) } else { None };
 
-    let mut rqs = RQS::new(Visibility::Visible, None, opts.download_dir);
+    let mut rqs = RQS::new(Visibility::Visible, None, download_dir);
     let (send_tx, _) = rqs.run().await?;
     let mut disc = discovery::start(qr)?;
-    let mut names = names::Names::load(names_path);
+    let mut names = names::Names::load(support.join("names.tsv"));
     let (learn_tx, mut learned) = mpsc::channel(8);
-    tokio::spawn(inbound::run(rqs.message_sender.clone(), opts.auto_accept, learn_tx));
+    tokio::spawn(inbound::run(rqs.message_sender.clone(), learn_tx));
     tokio::spawn(update::watch(support.join("update-notified")));
     log::info!("dropbridge running; waiting for Quick Share devices on this network");
 
     let mut peers: HashMap<std::net::Ipv4Addr, Peer> = HashMap::new();
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
+    let mut show_menu = signal(SignalKind::user_defined1())?; // from `dropbridge menu`
+    let mut restart = false;
     loop {
         tokio::select! {
             _ = term.recv() => break,
             _ = int.recv() => break,
+            _ = show_menu.recv() => menu::show(),
+            Some(cmd) = commands.recv() => {
+                restart = matches!(cmd, menu::Command::Restart);
+                break;
+            }
             ev = disc.recv() => match ev {
                 Some(ev) => on_discovery(ev, &mut names, &mut peers, &tls, &spool, &send_tx, &rqs),
                 None => break,
@@ -153,12 +233,27 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        menu::set_phones(peers.iter().map(|(ip, p)| (p.name.clone(), phone_detail(ip, &p.name))).collect());
     }
     log::info!("stopping");
     peers.clear(); // unregisters from AirDrop
     tokio::time::sleep(Duration::from_millis(300)).await; // let mDNS goodbyes go out
     rqs.stop().await;
-    Ok(())
+    Ok(restart)
+}
+
+/// The menu's second line for a phone: its IP, or why its name is missing.
+fn phone_detail(ip: &std::net::Ipv4Addr, name: &str) -> String {
+    if name == fallback_name(ip) {
+        "Name hidden until it sends a file".into()
+    } else {
+        ip.to_string()
+    }
+}
+
+/// Hidden phones carry no name or brand; the IP's last byte tells several apart.
+fn fallback_name(ip: &std::net::Ipv4Addr) -> String {
+    format!("Android phone {}", ip.octets()[3])
 }
 
 fn on_discovery(
@@ -184,8 +279,7 @@ fn on_discovery(
             names.learn(ip, &n);
             n
         }
-        // Hidden phones carry no name or brand; the IP's last byte tells several apart.
-        None => names.get(&ip).map_or_else(|| format!("Android phone {}", ip.octets()[3]), str::to_string),
+        None => names.get(&ip).map_or_else(|| fallback_name(&ip), str::to_string),
     };
     if let Some(p) = peers.get(&ip) {
         if p.name == name {
@@ -275,6 +369,7 @@ async fn send_files(
     files: Vec<PathBuf>,
 ) -> Result<()> {
     let mut rx = msgs.subscribe();
+    let labels: Vec<String> = files.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
     let files = files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     send_tx
         .send(SendInfo { id: addr.clone(), name: name.clone(), addr: addr.clone(), ob: OutboundPayload::Files(files) })
@@ -298,7 +393,14 @@ async fn send_files(
             }
         }
     };
-    tokio::time::timeout(SEND_TIMEOUT, wait).await.context("no answer from the phone")?
+    let sent = tokio::time::timeout(SEND_TIMEOUT, wait).await.context("no answer from the phone").and_then(|r| r);
+    let status = match &sent {
+        Ok(()) => "Sent",
+        Err(e) if e.to_string().starts_with("declined") => "Declined",
+        Err(_) => "Failed",
+    };
+    menu::record(&labels, &name, true, status);
+    sent
 }
 
 async fn notify(title: &str, text: &str) {

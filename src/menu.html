@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; color: #f5f5f7; font-family: -apple-system, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; -webkit-user-select: none; cursor: default; }
+  button { font: inherit; cursor: pointer; border: 0; }
+  button:focus-visible { outline: 2px solid #64d2ff; outline-offset: 2px; }
+  code { font: 12px ui-monospace, "SF Mono", monospace; }
+  #app { padding: 16px; display: flex; flex-direction: column; gap: 12px; background: #2a2a2c; border: 1px solid rgba(255,255,255,.14); border-radius: 16px; overflow: hidden; }
+  .head { display: flex; align-items: flex-start; gap: 8px; }
+  .head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .eyebrow { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: #a1a1a6; }
+  h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .status { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #a1a1a6; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #30d158; }
+  .tools { display: flex; gap: 2px; }
+  .tool { width: 36px; height: 36px; border-radius: 8px; background: transparent; color: #c7c7cc; display: flex; align-items: center; justify-content: center; }
+  .tool:hover { background: rgba(255,255,255,.08); }
+  .rule { height: 1px; background: rgba(255,255,255,.12); }
+  .card { padding: 14px 16px; border-radius: 14px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); display: flex; flex-direction: column; gap: 10px; }
+  .card.blue { background: rgba(10,132,255,.12); border-color: rgba(10,132,255,.35); flex-direction: row; align-items: center; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .grow { flex: 1; min-width: 0; }
+  .tile { flex: none; width: 32px; height: 32px; border-radius: 8px; background: rgba(255,255,255,.07); display: flex; align-items: center; justify-content: center; color: #c7c7cc; }
+  .name { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 12px; line-height: 1.4; color: #98989d; overflow-wrap: anywhere; }
+  .note { font-size: 13px; line-height: 1.45; color: #a1a1a6; }
+  .green { color: #30d158; } .orange { color: #ff9f0a; }
+  .btn { border-radius: 8px; padding: 7px 12px; background: rgba(255,255,255,.12); color: #f5f5f7; font-size: 13px; font-weight: 600; }
+  .btn.primary { background: #0a84ff; color: #fff; }
+  .btn.danger { background: #d70015; color: #fff; }
+  .footer { display: flex; gap: 8px; }
+  .footer .btn { flex: 1; padding: 10px; border-radius: 10px; background: rgba(255,255,255,.08); }
+  .footer .btn.stop { background: rgba(255,69,58,.14); color: #ff6961; }
+  .back { align-self: flex-start; background: transparent; color: #64d2ff; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 0; }
+  .switch { position: relative; flex: none; width: 44px; height: 26px; border-radius: 13px; background: rgba(255,255,255,.18); padding: 0; }
+  .switch span { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left .15s; }
+  .switch[aria-checked="true"] { background: #30d158; }
+  .switch[aria-checked="true"] span { left: 21px; }
+  .qr { padding: 12px; border-radius: 12px; background: #fff; align-self: center; line-height: 0; }
+  .qr svg { width: 150px; height: 150px; }
+  .check { flex: none; width: 20px; height: 20px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #000; }
+  .empty { font-size: 13px; color: #98989d; }
+  @media (prefers-reduced-motion: reduce) { .switch span { transition: none; } }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+// The menu bar popover. Rust calls update(state); buttons post commands back (src/menu.rs).
+const post = (msg) => window.webkit.messageHandlers.dropbridge.postMessage(msg);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const icons = {
+  bridge: '<path d="M2 16h20M4 16v-5M20 16v-5M2 11c5-5 15-5 20 0M8 16v-6M12 16v-7M16 16v-6"/>',
+  qr: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 20h2"/>',
+  pulse: '<path d="M3 12h4l2-5 4 10 2-5h6"/>',
+  sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+  sent: '<path d="M7 17L17 7M9 7h8v8"/>',
+  received: '<path d="M17 7L7 17M15 17H7V9"/>',
+  back: '<path d="M15 18l-6-6 6-6"/>',
+  ok: '<path d="M5 12l5 5 9-10"/>',
+  warn: '<path d="M12 6v8M12 18h0"/>',
+};
+const svg = (name, size = 16, width = 1.9) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+
+let data = null;
+const ui = { view: 'home', confirm: null, copied: false };
+const set = (patch) => { Object.assign(ui, patch); render(); };
+
+function ago(at) {
+  const s = Math.max(0, Date.now() / 1000 - at);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}
+
+function home() {
+  const confirm = ui.confirm === 'stop'
+    ? { text: `Stop DropBridge? Phones leave AirDrop and this Mac leaves Quick Share.${data.brew ? ' It stays off after login until you run <code>brew services start dropbridge</code>.' : ''}`, label: 'Stop', cls: 'danger' }
+    : { text: 'Hide the menu icon? DropBridge keeps running. To show it again, open DropBridge from Applications, or run <code>dropbridge menu</code>.', label: 'Hide', cls: 'primary' };
+  const statusCls = { Sent: 'green', Received: 'green', Copied: 'green' };
+  return `
+    <section class="card">
+      <div class="row" style="justify-content: space-between"><h2>Phones in AirDrop</h2><span class="green" style="font-weight:700">${data.phones.length}</span></div>
+      ${data.phones.length ? data.phones.map(p => `<div class="row"><div class="tile">${svg('phone')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${esc(p.detail)}</div></div></div>`).join('')
+        : '<div class="empty">No phones yet. Unlock a phone on the same Wi-Fi with Quick Share set to Everyone.</div>'}
+    </section>
+    ${data.recent.length ? `<section class="card">
+      <h2>Recent</h2>
+      ${data.recent.map(r => `<div class="row"><div class="tile" title="${r.sent ? 'Sent' : 'Received'}">${svg(r.sent ? 'sent' : 'received', 16, 2)}</div><div class="grow"><div class="name">${esc(r.file)}</div><div class="sub">${r.sent ? 'to' : 'from'} ${esc(r.peer)} · ${ago(r.at)}</div></div><span class="${statusCls[r.status] || 'orange'}" style="font-size:12px;font-weight:600">${esc(r.status)}</span></div>`).join('')}
+    </section>` : ''}
+    ${data.update ? `<section class="card blue">
+      <div class="grow"><div class="name" style="font-weight:600">DropBridge ${esc(data.update)} is out</div><code style="color:#c7c7cc">brew upgrade dropbridge</code></div>
+      <button class="btn" data-act="copy">${ui.copied ? 'Copied' : 'Copy'}</button>
+    </section>` : ''}
+    ${ui.confirm ? `
+      <section class="card" style="background: rgba(255,255,255,.06)">
+        <div class="note" style="color:#d1d1d6">${confirm.text}</div>
+        <div class="row" style="justify-content:flex-end; gap:8px">
+          <button class="btn" data-act="cancel">Cancel</button>
+          <button class="btn ${confirm.cls}" data-act="confirm">${confirm.label}</button>
+        </div>
+      </section>` : `
+      <div class="footer">
+        <button class="btn" data-act="askHide">Hide menu icon</button>
+        <button class="btn stop" data-act="askStop">Stop DropBridge</button>
+      </div>`}`;
+}
+
+function settings() {
+  return `
+    <section class="card" style="flex-direction:row; align-items:center; gap:12px">
+      <div class="grow"><div class="name">Accept files without asking</div><div class="sub ${data.autoAccept ? 'orange' : ''}">Anyone on your Wi-Fi could then send you files.</div></div>
+      <button class="switch" role="switch" aria-checked="${data.autoAccept}" aria-label="Accept files without asking" data-act="toggleAuto"><span></span></button>
+    </section>
+    <section class="card">
+      <div class="row" style="gap:12px">
+        <div class="grow"><div class="name">Save incoming files to</div><code class="sub" style="color:#c7c7cc">${esc(data.folder)}</code></div>
+        <button class="btn" data-act="chooseFolder">Choose…</button>
+      </div>
+      <div class="sub">DropBridge restarts to use a new folder.</div>
+    </section>
+    <section class="card note">Version ${esc(data.version)} · Settings are saved in ~/Library/Application Support/dropbridge</section>`;
+}
+
+function qr() {
+  return `
+    <section class="card" style="align-items:center; gap:12px">
+      <div class="qr" role="img" aria-label="Quick Share QR code">${data.qr}</div>
+      <div class="note" style="text-align:center">Scan with the phone's camera. The phone then shows up in AirDrop under its real name for a couple of minutes.</div>
+    </section>`;
+}
+
+function checks() {
+  return `
+    <section class="card" style="gap:12px">
+      ${data.checks.map(c => `<div class="row"><span class="check" style="background:${c.ok ? '#30d158' : '#ff9f0a'}">${svg(c.ok ? 'ok' : 'warn', 12, 3.5)}</span><div class="grow"><div class="name">${esc(c.label)}</div><div class="sub">${esc(c.detail)}</div></div></div>`).join('')}
+    </section>
+    <div class="sub" style="text-align:center">For more checks, run <code>dropbridge doctor</code></div>`;
+}
+
+function render() {
+  if (!data) return;
+  const titles = { settings: 'Settings', qr: 'QR code', checks: 'Checks' };
+  const views = { home, settings, qr, checks };
+  document.getElementById('app').innerHTML = `
+    <div class="head">
+      <div class="head-text">
+        <div class="eyebrow">${svg('bridge', 15, 2)}DropBridge</div>
+        <h1>${esc(data.mac)}</h1>
+        <div class="status"><span class="dot"></span>Running · visible in Quick Share</div>
+      </div>
+      <div class="tools">
+        <button class="tool" aria-label="Show QR code" title="QR code" data-act="go" data-view="qr">${svg('qr', 19, 1.8)}</button>
+        <button class="tool" aria-label="Run checks" title="Checks" data-act="go" data-view="checks">${svg('pulse', 19, 1.8)}</button>
+        <button class="tool" aria-label="Settings" title="Settings" data-act="go" data-view="settings">${svg('sliders', 19, 1.8)}</button>
+      </div>
+    </div>
+    <div class="rule"></div>
+    ${ui.view !== 'home' ? `<button class="back" data-act="go" data-view="home">${svg('back', 16, 2.2)}${titles[ui.view]}</button>` : ''}
+    ${views[ui.view]()}`;
+  post(`height:${Math.ceil(document.getElementById('app').getBoundingClientRect().height)}`);
+}
+
+// Called by Rust with the current state.
+function update(state) { data = state; render(); }
+// Called by Rust when the popover opens.
+function opened() { set({ view: 'home', confirm: null, copied: false }); }
+
+const actions = {
+  go: (el) => set({ view: el.dataset.view, confirm: null }),
+  copy: () => { post('copy'); set({ copied: true }); },
+  askHide: () => set({ confirm: 'hide' }),
+  askStop: () => set({ confirm: 'stop' }),
+  cancel: () => set({ confirm: null }),
+  confirm: () => { post(ui.confirm); set({ confirm: null }); },
+  toggleAuto: () => post(data.autoAccept ? 'auto:off' : 'auto:on'),
+  chooseFolder: () => post('folder'),
+};
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') post('close'); });
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (el) actions[el.dataset.act](el);
+});
+setInterval(() => post('refresh'), 2000);
+post('refresh');
+</script>
+</body>
+</html>

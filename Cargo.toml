@@ -14,11 +14,17 @@ flate2 = "1.0"
 hkdf = "0.13"
 libc = "0.2"
 log = "0.4"
+# Menu bar icon and popover (AppKit, WebKit).
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+objc2-web-kit = "0.3"
 # Same fork rqs_lib uses, so only one copy is built.
 mdns-sd = { git = "https://github.com/Martichou/mdns-sd", branch = "unsolicited" }
 p256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 plist = "1.7"
-qrcode = { version = "0.15", default-features = false, features = ["std"] }
+qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
 rqs_lib = { git = "https://github.com/Martichou/rquickshare", rev = "378d8ae969941bee4bf60ad34ac9cf8bb7005eb7", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pemfile = "2.2"
