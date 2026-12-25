@@ -84,6 +84,8 @@ fn parse_args() -> Result<Options> {
 /// One Android device shown in AirDrop.
 struct Peer {
     name: String,
+    /// What the router called it when it appeared.
+    router_name: Option<String>,
     addr: Arc<Mutex<String>>,
     _ad: bonjour::Advertisement,
     server: JoinHandle<()>,
@@ -146,8 +148,8 @@ async fn main() -> Result<()> {
             Some((ip, name)) = learned.recv() => {
                 // Re-announce under the real name if this device is in AirDrop.
                 if names.learn(ip, &name) {
-                    if let Some(addr) = peers.get(&ip).map(|p| p.addr.lock().unwrap().clone()) {
-                        let ev = discovery::Event::Found { ip, name: None, addr, qr: false };
+                    if let Some((addr, router_name)) = peers.get(&ip).map(|p| (p.addr.lock().unwrap().clone(), p.router_name.clone())) {
+                        let ev = discovery::Event::Found { ip, name: None, router_name, addr, qr: false };
                         on_discovery(ev, &mut names, &mut peers, &tls, &spool, &send_tx, &rqs);
                     }
                 }
@@ -170,23 +172,26 @@ fn on_discovery(
     send_tx: &mpsc::Sender<SendInfo>,
     rqs: &RQS,
 ) {
-    let (ip, name, addr) = match ev {
+    let (ip, name, router_name, addr) = match ev {
         discovery::Event::Lost { ip } => {
             if let Some(p) = peers.remove(&ip) {
                 log::info!("{} left", p.name);
             }
             return;
         }
-        discovery::Event::Found { ip, name, addr, .. } => (ip, name, addr),
+        discovery::Event::Found { ip, name, router_name, addr, .. } => (ip, name, router_name, addr),
     };
     let name = match name {
         Some(n) => {
             names.learn(ip, &n);
             n
         }
-        // Hidden phones carry no name or brand; the IP's last byte tells several apart.
-        None => names.get(&ip).map_or_else(|| format!("Android {}", ip.octets()[3]), str::to_string),
+        // Hidden phones carry no name or brand; without a name from elsewhere, the IP's last
+        // byte tells several apart.
+        None => names::known(names.get(&ip), router_name.as_deref()).map_or_else(|| format!("Android {}", ip.octets()[3]), |(n, _)| n.to_string()),
     };
+    let others = peers.iter().filter(|(other, _)| **other != ip).map(|(_, p)| p.name.as_str());
+    let name = distinct_name(name, ip, peers.get(&ip).map(|p| p.name.as_str()), others);
     if let Some(p) = peers.get(&ip) {
         if p.name == name {
             // Same device, new Quick Share endpoint (they rotate): keep the AirDrop entry.
@@ -195,7 +200,7 @@ fn on_discovery(
         }
         peers.remove(&ip); // name changed (e.g. hidden -> visible): re-advertise
     }
-    match add_peer(ip, &name, &addr, tls, spool, send_tx, rqs) {
+    match add_peer(ip, &name, router_name, &addr, tls, spool, send_tx, rqs) {
         Ok(p) => {
             log::info!("{name} ({ip}) is now in AirDrop");
             peers.insert(ip, p);
@@ -204,9 +209,20 @@ fn on_discovery(
     }
 }
 
+/// Adds the IP's last byte when another phone in AirDrop already has this name (two of one model).
+/// A phone keeps the numbered name it is `shown` under, so its entry doesn't flicker when the
+/// other one leaves.
+fn distinct_name<'a>(name: String, ip: std::net::Ipv4Addr, shown: Option<&str>, mut others: impl Iterator<Item = &'a str>) -> String {
+    let numbered = format!("{name} {}", ip.octets()[3]);
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let taken = !shown.is_some_and(|s| same(s, &name)) && others.any(|n| same(n, &name));
+    if taken || shown.is_some_and(|s| same(s, &numbered)) { numbered } else { name }
+}
+
 fn add_peer(
     ip: std::net::Ipv4Addr,
     name: &str,
+    router_name: Option<String>,
     addr: &str,
     tls: &tokio_rustls::TlsAcceptor,
     spool: &std::path::Path,
@@ -222,7 +238,7 @@ fn add_peer(
         })
     };
     let (ad, server) = advertise_peer(&ip.to_string(), name, forward, tls, spool)?;
-    Ok(Peer { name: name.to_string(), addr, _ad: ad, server })
+    Ok(Peer { name: name.to_string(), router_name, addr, _ad: ad, server })
 }
 
 /// Name shown in AirDrop, marked so it doesn't pass for an Apple device. Finder's share panel has
@@ -384,15 +400,15 @@ async fn doctor(names: names::Names, qr: qr::Key) -> Result<()> {
     loop {
         tokio::select! {
             _ = &mut wait => break,
-            Some(ev) = rx.recv() => if let discovery::Event::Found { ip, name, .. } = ev {
-                found.insert(ip, name);
+            Some(ev) = rx.recv() => if let discovery::Event::Found { ip, name, router_name, .. } = ev {
+                found.insert(ip, (name, router_name));
             },
         }
     }
-    for (ip, name) in &found {
-        match (name, names.get(ip)) {
+    for (ip, (name, router_name)) in &found {
+        match (name, names::known(names.get(ip), router_name.as_deref())) {
             (Some(n), _) => println!("  • {n} ({ip})"),
-            (None, Some(n)) => println!("  • {n} ({ip}, hidden; name remembered)"),
+            (None, Some((n, source))) => println!("  • {n} ({ip}, hidden; name {source})"),
             (None, None) => println!("  • Android phone ({ip}, hidden; send one file from it to learn its name)"),
         }
     }
@@ -409,10 +425,24 @@ async fn doctor(names: names::Names, qr: qr::Key) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::airdrop_name;
+    use super::{airdrop_name, distinct_name};
 
     #[test]
     fn marker_follows_the_name() {
         assert_eq!(airdrop_name("Android 165"), "Android 165 📱");
+    }
+
+    #[test]
+    fn phones_of_one_model_stay_apart() {
+        let name = |shown, others: &[&'static str]| distinct_name("Pixel 9".into(), [192, 168, 0, 20].into(), shown, others.iter().copied());
+        assert_eq!(name(None, &["Galaxy A56"]), "Pixel 9");
+        assert_eq!(name(None, &["Pixel 9"]), "Pixel 9 20");
+        assert_eq!(name(None, &["pixel 9"]), "Pixel 9 20");
+        assert_eq!(name(Some("Android 20"), &["Pixel 9"]), "Pixel 9 20");
+        // Entries already shown keep their name, whoever comes or goes.
+        assert_eq!(name(Some("Pixel 9"), &["Pixel 9"]), "Pixel 9");
+        assert_eq!(name(Some("pixel 9"), &["Pixel 9"]), "Pixel 9");
+        assert_eq!(name(Some("Pixel 9 20"), &[]), "Pixel 9 20");
+        assert_eq!(name(Some("pixel 9 20"), &[]), "Pixel 9 20");
     }
 }

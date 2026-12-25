@@ -3,7 +3,8 @@
 //! Phones in Everyone mode still advertise the hidden form (no name) unless a nearby
 //! sender triggers them over BLE, which macOS apps can't do. They accept transfers
 //! anyway, so hidden devices are reported too, with `name: None` unless they scanned our QR
-//! code (see `qr.rs`), which reveals their name. Devices are keyed by IP:
+//! code (see `qr.rs`), which reveals their name. The Wi-Fi router often knows a hidden phone's
+//! name too, because Android sends it along when it asks for an address. Devices are keyed by IP:
 //! the Quick Share endpoint id rotates every few minutes, the address doesn't.
 
 use std::collections::{HashMap, HashSet};
@@ -21,11 +22,14 @@ const SERVICE: &str = "_FC9F5ED42C8A._tcp.local.";
 /// Devices drop and re-add their advertisement when the endpoint id rotates; only report
 /// them gone if they stay gone this long, so the AirDrop entry doesn't flicker.
 const LOST_GRACE: Duration = Duration::from_secs(30);
+/// Routers answer within milliseconds; don't hold up discovery for one that doesn't.
+const ROUTER_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub enum Event {
+    /// `router_name`: what the router calls a device that sent no `name`.
     /// `qr`: the device scanned our QR code and is waiting for us to send.
-    Found { ip: Ipv4Addr, name: Option<String>, addr: String, qr: bool },
+    Found { ip: Ipv4Addr, name: Option<String>, router_name: Option<String>, addr: String, qr: bool },
     Lost { ip: Ipv4Addr },
 }
 
@@ -37,6 +41,7 @@ pub fn start(qr: qr::Key) -> Result<mpsc::Receiver<Event>> {
         let _daemon = daemon; // keep browsing alive
         let mut by_ip: HashMap<Ipv4Addr, HashSet<String>> = HashMap::new();
         let mut leaving: HashMap<Ipv4Addr, Instant> = HashMap::new();
+        let mut router_names: HashMap<Ipv4Addr, String> = HashMap::new();
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             let ev = tokio::select! {
@@ -48,6 +53,7 @@ pub fn start(qr: qr::Key) -> Result<mpsc::Receiver<Event>> {
                     let gone: Vec<_> = leaving.iter().filter(|(_, t)| t.elapsed() >= LOST_GRACE).map(|(ip, _)| *ip).collect();
                     for ip in gone {
                         leaving.remove(&ip);
+                        router_names.remove(&ip); // the address may go to another device
                         if tx.send(Event::Lost { ip }).await.is_err() {
                             return;
                         }
@@ -70,7 +76,13 @@ pub fn start(qr: qr::Key) -> Result<mpsc::Receiver<Event>> {
                     let (name, scanned) = n.map(|n| endpoint(n, &qr)).unwrap_or_default();
                     by_ip.entry(ip).or_default().insert(info.get_fullname().to_string());
                     leaving.remove(&ip);
-                    Event::Found { ip, name, addr: format!("{ip}:{}", info.get_port()), qr: scanned }
+                    if name.is_none() && !router_names.contains_key(&ip) {
+                        if let Some(n) = router_name(ip).await {
+                            router_names.insert(ip, n);
+                        }
+                    }
+                    let router_name = if name.is_none() { router_names.get(&ip).cloned() } else { None };
+                    Event::Found { ip, name, router_name, addr: format!("{ip}:{}", info.get_port()), qr: scanned }
                 }
                 ServiceEvent::ServiceRemoved(_, fullname) => {
                     let Some(ip) = by_ip.iter_mut().find_map(|(ip, names)| names.remove(&fullname).then_some(*ip)) else {
@@ -130,6 +142,61 @@ fn endpoint(n: &str, qr: &qr::Key) -> (Option<String>, bool) {
     parse().unwrap_or_default()
 }
 
+/// Asks the network's DNS server, usually the router, for the name of `ip`.
+async fn router_name(ip: Ipv4Addr) -> Option<String> {
+    let lookup = tokio::task::spawn_blocking(move || reverse_dns(ip));
+    device_name(&tokio::time::timeout(ROUTER_TIMEOUT, lookup).await.ok()?.ok()??, ip)
+}
+
+fn reverse_dns(ip: Ipv4Addr) -> Option<String> {
+    let addr = socket2::SockAddr::from(std::net::SocketAddrV4::new(ip, 0));
+    let mut host = [0u8; libc::NI_MAXHOST as usize];
+    // SAFETY: addr is valid for addr.len() bytes, and at most host.len() bytes are written.
+    let rc = unsafe {
+        libc::getnameinfo(
+            addr.as_ptr().cast(),
+            addr.len(),
+            host.as_mut_ptr().cast(),
+            host.len() as libc::socklen_t,
+            std::ptr::null_mut(),
+            0,
+            libc::NI_NAMEREQD,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    Some(std::ffi::CStr::from_bytes_until_nul(&host).ok()?.to_str().ok()?.to_string())
+}
+
+/// "Galaxy-A56.fritz.box" -> "Galaxy A56"; None for names that don't tell phones apart, such as
+/// "android-1a2b3c", "PC-192-168-178-20" or a bare MAC address.
+fn device_name(host: &str, ip: Ipv4Addr) -> Option<String> {
+    let label = host.split('.').next()?;
+    let words: Vec<&str> = label.split(['-', '_']).filter(|w| !w.is_empty()).collect();
+    let first = words.first()?.to_ascii_lowercase();
+    let generic = ["android", "client", "device", "dhcp", "host", "unknown"].contains(&first.as_str())
+        || label.contains(&ip.to_string().replace('.', "-"))
+        || label.bytes().all(|b| b.is_ascii_digit())
+        || (label.len() == 12 && label.bytes().all(|b| b.is_ascii_hexdigit()));
+    if generic {
+        return None;
+    }
+    if label.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Some(words.join(" "));
+    }
+    // getnameinfo on macOS returns names in lower case.
+    let mut name = words.join(" ");
+    for i in 0..name.len() {
+        if i == 0 || name.as_bytes()[i - 1] == b' ' {
+            if let Some(c) = name.get_mut(i..i + 1) {
+                c.make_ascii_uppercase();
+            }
+        }
+    }
+    Some(name)
+}
+
 pub fn local_ipv4s() -> Vec<Ipv4Addr> {
     let mut out = Vec::new();
     // SAFETY: standard getifaddrs walk; the list is freed before returning.
@@ -154,7 +221,7 @@ pub fn local_ipv4s() -> Vec<Ipv4Addr> {
 
 #[cfg(test)]
 mod tests {
-    use super::{endpoint, is_computer};
+    use super::{device_name, endpoint, is_computer};
     use crate::qr;
     use base64::Engine;
 
@@ -193,6 +260,17 @@ mod tests {
         let enc = |f: u8| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([f; 18]);
         assert!(is_computer(&enc(3 << 1)));
         assert!(!is_computer(&enc(1 << 1)));
+    }
+
+    #[test]
+    fn router_names() {
+        let name = |host| device_name(host, [192, 168, 178, 20].into());
+        assert_eq!(name("Galaxy-A56.fritz.box").as_deref(), Some("Galaxy A56"));
+        assert_eq!(name("pixel-9").as_deref(), Some("Pixel 9"));
+        assert_eq!(name("élodie-s23").as_deref(), Some("élodie S23")); // not ASCII: no panic
+        for generic in ["", "Android.lan", "android-1a2b3c4d5e6f", "PC-192-168-178-20.fritz.box", "192.168.178.20", "1a2b3c4d5e6f"] {
+            assert_eq!(name(generic), None, "{generic}");
+        }
     }
 
     #[test]

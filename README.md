@@ -89,7 +89,7 @@ It checks Wi-Fi, AirDrop and the background service, and lists the phones it can
 - **The phone is asleep.** Unlock it, and it reappears within seconds.
 - **Different networks.** Guest Wi-Fi and networks with "client isolation" block it.
 - **Local network blocked.** Allow `dropbridge` in System Settings → Privacy & Security → Local Network.
-- **Shows as "Android 165" (or another number).** Some phones hide their name, so DropBridge adds the last number of the phone's IP instead. Send one file from the phone to the Mac, or scan the QR code below, and DropBridge remembers the name.
+- **Shows as "Android 165" (or another number).** The phone hides its name and your router doesn't know it either, so DropBridge adds the last number of the phone's IP instead. Send one file from the phone to the Mac, or scan the QR code below, and DropBridge remembers the name.
 - **Still missing.** Run `dropbridge qr <file>...` and scan the code with the phone's camera app. The files go to the phone as soon as it has scanned the code. Plain `dropbridge qr` only makes the phone show up in AirDrop, with its real name, for a couple of minutes; the phone shows "Connecting" until you drop a file on it.
 
 </details>
@@ -154,6 +154,15 @@ DropBridge is free and open source. If it saves you time, you can help keep it g
 - 🍵 [Buy me a chiya](https://www.patreon.com/cw/AayushKalikote): Nepali milk tea, from $3 a month on Patreon.
 
 ## Changelog
+
+<details>
+<summary><b>v0.2.2</b></summary>
+
+### v0.2.2
+
+- Enhancement: A phone that hides its name shows under the name your Wi-Fi router knows it by, when there is one. It keeps that name when its IP changes, for example with a randomized MAC address. A name remembered for an IP no longer sticks to another phone that gets this IP later. When two phones have the same name, the second one also shows the last number of its IP.
+
+</details>
 
 <details>
 <summary><b>v0.2.1</b></summary>
