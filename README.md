@@ -89,7 +89,7 @@ It checks Wi-Fi, AirDrop and the background service, and lists the phones it can
 - **The phone is asleep.** Unlock it, and it reappears within seconds.
 - **Different networks.** Guest Wi-Fi and networks with "client isolation" block it.
 - **Local network blocked.** Allow `dropbridge` in System Settings → Privacy & Security → Local Network.
-- **Shows as "Android phone 165" (or another number).** Some phones hide their name, so DropBridge adds the last number of the phone's IP instead. Send one file from the phone to the Mac, or scan the QR code below, and DropBridge remembers the name.
+- **Shows as "Android 165" (or another number).** Some phones hide their name, so DropBridge adds the last number of the phone's IP instead. Send one file from the phone to the Mac, or scan the QR code below, and DropBridge remembers the name.
 - **Still missing.** Run `dropbridge qr <file>...` and scan the code with the phone's camera app. The files go to the phone as soon as it has scanned the code. Plain `dropbridge qr` only makes the phone show up in AirDrop, with its real name, for a couple of minutes; the phone shows "Connecting" until you drop a file on it.
 
 </details>
@@ -160,6 +160,7 @@ DropBridge is free and open source. If it saves you time, you can help keep it g
 
 ### v0.2.1
 
+- Fix: Names stay readable in Finder's share panel. The 🌉 in front of a name could take up the first of its two lines, so "Android phone 165" was cut to "And…165". Phones now show as "<phone name> 🤖", and a phone whose name is not known yet as "Android 165 🤖".
 - Enhancement: Updated the sha2, hkdf, p256 and qrcode libraries to their latest versions.
 - Docs: The README has a Support section with a Patreon link, and explains the license in plain words. The repository has a Sponsor button.
 
