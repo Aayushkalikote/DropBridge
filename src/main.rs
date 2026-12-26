@@ -229,7 +229,7 @@ fn add_peer(
 /// two short lines per name and cuts the middle of the second. A marker in front can take up the
 /// whole first line; at the end it uses the space left over.
 fn airdrop_name(name: &str) -> String {
-    format!("{name} 🤖")
+    format!("{name} 📱")
 }
 
 /// Show `name` in AirDrop; files dropped on it go to `forward`.
@@ -413,6 +413,6 @@ mod tests {
 
     #[test]
     fn marker_follows_the_name() {
-        assert_eq!(airdrop_name("Android 165"), "Android 165 🤖");
+        assert_eq!(airdrop_name("Android 165"), "Android 165 📱");
     }
 }
