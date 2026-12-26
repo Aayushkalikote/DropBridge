@@ -160,7 +160,7 @@ DropBridge is free and open source. If it saves you time, you can help keep it g
 
 ### v0.2.1
 
-- Fix: Names stay readable in Finder's share panel. The 🌉 in front of a name could take up the first of its two lines, so "Android phone 165" was cut to "And…165". Phones now show as "<phone name> 🤖", and a phone whose name is not known yet as "Android 165 🤖".
+- Fix: Names stay readable in Finder's share panel. The 🌉 in front of a name could take up the first of its two lines, so "Android phone 165" was cut to "And…165". Phones now show as "<phone name> 📱", and a phone whose name is not known yet as "Android 165 📱".
 - Enhancement: Updated the sha2, hkdf, p256 and qrcode libraries to their latest versions.
 - Docs: The README has a Support section with a Patreon link, and explains the license in plain words. The repository has a Sponsor button.
 
