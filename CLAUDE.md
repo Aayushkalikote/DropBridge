@@ -10,7 +10,7 @@ DropBridge is a single macOS-only Rust binary (macOS 26+). It makes Android phon
 
 ```sh
 cargo test --locked                          # what CI runs, plus cargo build --release --locked
-cargo test archive::tests::<name>            # one test; unit tests live only in airdrop.rs, archive.rs, discovery.rs, inbound.rs, qr.rs and update.rs
+cargo test archive::tests::<name>            # one test; unit tests live only in airdrop.rs, archive.rs, discovery.rs, inbound.rs, main.rs, qr.rs and update.rs
 cargo run --release -- --test-peer           # adds a "dropbridge test" AirDrop device; checks the Mac half without a phone
 RUST_LOG=dropbridge=debug cargo run --release
 cargo run --release -- doctor                # setup checks + lists Quick Share devices in reach

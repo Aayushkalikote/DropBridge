@@ -185,7 +185,7 @@ fn on_discovery(
             n
         }
         // Hidden phones carry no name or brand; the IP's last byte tells several apart.
-        None => names.get(&ip).map_or_else(|| format!("Android phone {}", ip.octets()[3]), str::to_string),
+        None => names.get(&ip).map_or_else(|| format!("Android {}", ip.octets()[3]), str::to_string),
     };
     if let Some(p) = peers.get(&ip) {
         if p.name == name {
@@ -225,6 +225,13 @@ fn add_peer(
     Ok(Peer { name: name.to_string(), addr, _ad: ad, server })
 }
 
+/// Name shown in AirDrop, marked so it doesn't pass for an Apple device. Finder's share panel has
+/// two short lines per name and cuts the middle of the second. A marker in front can take up the
+/// whole first line; at the end it uses the space left over.
+fn airdrop_name(name: &str) -> String {
+    format!("{name} 🤖")
+}
+
 /// Show `name` in AirDrop; files dropped on it go to `forward`.
 fn advertise_peer(
     key: &str,
@@ -243,8 +250,7 @@ fn advertise_peer(
     let tag = format!("{:012x}", h.finish() & 0xffff_ffff_ffff);
     let listener = airdrop::bind()?;
     let port = listener.local_addr()?.port();
-    // Short marker: Finder shows about two lines per name, so a long prefix cuts off the phone name.
-    let receiver = airdrop::Receiver { name: format!("🌉 {name}"), model: "Android".into(), spool: spool.join(&tag), forward };
+    let receiver = airdrop::Receiver { name: airdrop_name(name), model: "Android".into(), spool: spool.join(&tag), forward };
     let ad = bonjour::advertise(&tag, &format!("dropbridge-{tag}"), port, AIRDROP_FLAGS)?;
     log::debug!("{name}: service {tag}._airdrop._tcp, host dropbridge-{tag}.local, port {port}");
     Ok((ad, tokio::spawn(airdrop::serve(listener, tls.clone(), Arc::new(receiver)))))
@@ -399,4 +405,14 @@ async fn doctor(names: names::Names, qr: qr::Key) -> Result<()> {
         println!("    → Still nothing? Run `dropbridge qr` and scan the code with the phone.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::airdrop_name;
+
+    #[test]
+    fn marker_follows_the_name() {
+        assert_eq!(airdrop_name("Android 165"), "Android 165 🤖");
+    }
 }
