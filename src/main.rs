@@ -148,8 +148,12 @@ async fn main() -> Result<()> {
                 None => break,
             },
             Some((ip, name)) = learned.recv() => {
+                // A phone can send without being listed: then ask the router now.
+                let router_name = match peers.get(&ip).and_then(|p| p.router_name.clone()) {
+                    Some(r) => Some(r),
+                    None => discovery::router_name(ip).await,
+                };
                 // Re-announce under the real name if this device is in AirDrop.
-                let router_name = peers.get(&ip).and_then(|p| p.router_name.clone());
                 if names.learn(ip, &name, router_name.as_deref()) {
                     if let Some(addr) = peers.get(&ip).map(|p| p.addr.lock().unwrap().clone()) {
                         let ev = discovery::Event::Found { ip, name: None, router_name, addr, qr: false };
@@ -212,9 +216,9 @@ fn on_discovery(
         }
         peers.remove(&ip); // name changed (e.g. hidden -> visible): re-advertise
     }
-    match add_peer(ip, &name, router_name, &addr, tls, spool, send_tx, rqs) {
-        Ok(mut p) => {
-            p.base = base;
+    let addr = Arc::new(Mutex::new(addr));
+    match add_peer(ip, &name, base, router_name, addr, tls, spool, send_tx, rqs) {
+        Ok(p) => {
             log::info!("{name} ({ip}) is now in AirDrop");
             peers.insert(ip, p);
         }
@@ -249,12 +253,12 @@ fn drop_spare_numbers(
 ) {
     let listed: Vec<_> = peers.iter().map(|(ip, p)| (*ip, p.name.as_str(), p.base.as_str())).collect();
     for ip in spare_numbers(&listed) {
-        let Some(old) = peers.remove(&ip) else { continue };
-        let addr = old.addr.lock().unwrap().clone();
-        match add_peer(ip, &old.base, old.router_name.clone(), &addr, tls, spool, send_tx, rqs) {
+        let Some(old) = peers.get(&ip) else { continue };
+        // The same address record, so a transfer that is running still learns of a new port.
+        match add_peer(ip, &old.base, old.base.clone(), old.router_name.clone(), old.addr.clone(), tls, spool, send_tx, rqs) {
             Ok(p) => {
                 log::info!("{} is now shown as {}", old.name, p.name);
-                peers.insert(ip, p);
+                peers.insert(ip, p); // drops the numbered entry, only now that the new one is there
             }
             Err(e) => log::warn!("could not rename {} in AirDrop: {e:#}", old.name),
         }
@@ -264,14 +268,14 @@ fn drop_spare_numbers(
 fn add_peer(
     ip: std::net::Ipv4Addr,
     name: &str,
+    base: String,
     router_name: Option<String>,
-    addr: &str,
+    addr: Arc<Mutex<String>>,
     tls: &tokio_rustls::TlsAcceptor,
     spool: &std::path::Path,
     send_tx: &mpsc::Sender<SendInfo>,
     rqs: &RQS,
 ) -> Result<Peer> {
-    let addr = Arc::new(Mutex::new(addr.to_string()));
     let forward: airdrop::Forward = {
         let (addr, name, send_tx, msgs) = (addr.clone(), name.to_string(), send_tx.clone(), rqs.message_sender.clone());
         Arc::new(move |files| {
@@ -280,7 +284,7 @@ fn add_peer(
         })
     };
     let (ad, server) = advertise_peer(&ip.to_string(), name, forward, tls, spool)?;
-    Ok(Peer { name: name.to_string(), base: name.to_string(), router_name, addr, _ad: ad, server })
+    Ok(Peer { name: name.to_string(), base, router_name, addr, _ad: ad, server })
 }
 
 /// Name shown in AirDrop, marked so it doesn't pass for an Apple device. Finder's share panel has

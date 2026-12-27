@@ -137,6 +137,8 @@ mod tests {
         assert!(names.learn(IP, "Max's Pixel 9", Some("Pixel 9")));
         assert!(!names.learn(IP, "Max's Pixel 9", Some("Pixel 9")));
         assert!(!names.learn(IP, "Max's Pixel 9", None)); // no answer: keep what we had
+        assert!(names.learn(IP, "Max's Pixel 9", Some("Max s Pixel"))); // the router's name moved on
+        assert!(names.learn(IP, "Max's Pixel 9", Some("Pixel 9")));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "192.168.0.20\tMax's Pixel 9\tPixel 9\n");
         let names = Names::load(path.clone());
         assert_eq!(names.known(&IP, Some("Galaxy A56")), Some(("Galaxy A56", "from the router")));

@@ -143,7 +143,7 @@ fn endpoint(n: &str, qr: &qr::Key) -> (Option<String>, bool) {
 }
 
 /// Asks the network's DNS server, usually the router, for the name of `ip`.
-async fn router_name(ip: Ipv4Addr) -> Option<String> {
+pub async fn router_name(ip: Ipv4Addr) -> Option<String> {
     let lookup = tokio::task::spawn_blocking(move || reverse_dns(ip));
     device_name(&tokio::time::timeout(ROUTER_TIMEOUT, lookup).await.ok()?.ok()??, ip)
 }
