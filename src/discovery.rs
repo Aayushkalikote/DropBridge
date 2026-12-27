@@ -27,7 +27,7 @@ const ROUTER_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub enum Event {
-    /// `router_name`: what the router calls a device that sent no `name`.
+    /// `router_name`: what the router calls the device's IP.
     /// `qr`: the device scanned our QR code and is waiting for us to send.
     Found { ip: Ipv4Addr, name: Option<String>, router_name: Option<String>, addr: String, qr: bool },
     Lost { ip: Ipv4Addr },
@@ -76,12 +76,12 @@ pub fn start(qr: qr::Key) -> Result<mpsc::Receiver<Event>> {
                     let (name, scanned) = n.map(|n| endpoint(n, &qr)).unwrap_or_default();
                     by_ip.entry(ip).or_default().insert(info.get_fullname().to_string());
                     leaving.remove(&ip);
-                    if name.is_none() && !router_names.contains_key(&ip) {
+                    if !router_names.contains_key(&ip) {
                         if let Some(n) = router_name(ip).await {
                             router_names.insert(ip, n);
                         }
                     }
-                    let router_name = if name.is_none() { router_names.get(&ip).cloned() } else { None };
+                    let router_name = router_names.get(&ip).cloned();
                     Event::Found { ip, name, router_name, addr: format!("{ip}:{}", info.get_port()), qr: scanned }
                 }
                 ServiceEvent::ServiceRemoved(_, fullname) => {

@@ -84,7 +84,9 @@ fn parse_args() -> Result<Options> {
 /// One Android device shown in AirDrop.
 struct Peer {
     name: String,
-    /// What the router called it when it appeared.
+    /// `name` without the number `distinct_name` may have added.
+    base: String,
+    /// What the router calls it.
     router_name: Option<String>,
     addr: Arc<Mutex<String>>,
     _ad: bonjour::Advertisement,
@@ -147,14 +149,17 @@ async fn main() -> Result<()> {
             },
             Some((ip, name)) = learned.recv() => {
                 // Re-announce under the real name if this device is in AirDrop.
-                if names.learn(ip, &name) {
-                    if let Some((addr, router_name)) = peers.get(&ip).map(|p| (p.addr.lock().unwrap().clone(), p.router_name.clone())) {
+                let router_name = peers.get(&ip).and_then(|p| p.router_name.clone());
+                if names.learn(ip, &name, router_name.as_deref()) {
+                    if let Some(addr) = peers.get(&ip).map(|p| p.addr.lock().unwrap().clone()) {
                         let ev = discovery::Event::Found { ip, name: None, router_name, addr, qr: false };
                         on_discovery(ev, &mut names, &mut peers, &tls, &spool, &send_tx, &rqs);
                     }
                 }
             }
         }
+        // A phone leaving or changing its name can free up one that another had to number.
+        drop_spare_numbers(&mut peers, &tls, &spool, &send_tx, &rqs);
     }
     log::info!("stopping");
     peers.clear(); // unregisters from AirDrop
@@ -183,25 +188,33 @@ fn on_discovery(
     };
     let name = match name {
         Some(n) => {
-            names.learn(ip, &n);
+            names.learn(ip, &n, router_name.as_deref());
             n
         }
         // Hidden phones carry no name or brand; without a name from elsewhere, the IP's last
         // byte tells several apart.
-        None => names::known(names.get(&ip), router_name.as_deref()).map_or_else(|| format!("Android {}", ip.octets()[3]), |(n, _)| n.to_string()),
+        None => {
+            if let Some(r) = &router_name {
+                names.note_router(ip, r);
+            }
+            names.known(&ip, router_name.as_deref()).map_or_else(|| format!("Android {}", ip.octets()[3]), |(n, _)| n.to_string())
+        }
     };
+    let base = name.clone();
     let others = peers.iter().filter(|(other, _)| **other != ip).map(|(_, p)| p.name.as_str());
     let name = distinct_name(name, ip, peers.get(&ip).map(|p| p.name.as_str()), others);
-    if let Some(p) = peers.get(&ip) {
+    if let Some(p) = peers.get_mut(&ip) {
         if p.name == name {
             // Same device, new Quick Share endpoint (they rotate): keep the AirDrop entry.
             *p.addr.lock().unwrap() = addr;
+            (p.base, p.router_name) = (base, router_name);
             return;
         }
         peers.remove(&ip); // name changed (e.g. hidden -> visible): re-advertise
     }
     match add_peer(ip, &name, router_name, &addr, tls, spool, send_tx, rqs) {
-        Ok(p) => {
+        Ok(mut p) => {
+            p.base = base;
             log::info!("{name} ({ip}) is now in AirDrop");
             peers.insert(ip, p);
         }
@@ -210,13 +223,42 @@ fn on_discovery(
 }
 
 /// Adds the IP's last byte when another phone in AirDrop already has this name (two of one model).
-/// A phone keeps the numbered name it is `shown` under, so its entry doesn't flicker when the
-/// other one leaves.
+/// A phone keeps the numbered name it is `shown` under while it shares the name, so its entry
+/// doesn't flicker; `drop_spare_numbers` takes the number away once it doesn't.
 fn distinct_name<'a>(name: String, ip: std::net::Ipv4Addr, shown: Option<&str>, mut others: impl Iterator<Item = &'a str>) -> String {
     let numbered = format!("{name} {}", ip.octets()[3]);
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let taken = !shown.is_some_and(|s| same(s, &name)) && others.any(|n| same(n, &name));
     if taken || shown.is_some_and(|s| same(s, &numbered)) { numbered } else { name }
+}
+
+/// Phones shown with a number although no other phone in AirDrop shares their name any more.
+/// Takes (IP, shown name, name without number) of every phone.
+fn spare_numbers(listed: &[(std::net::Ipv4Addr, &str, &str)]) -> Vec<std::net::Ipv4Addr> {
+    let alone = |ip, base: &str| !listed.iter().any(|&(other, _, b)| other != ip && b.eq_ignore_ascii_case(base));
+    listed.iter().filter(|&&(ip, shown, base)| shown != base && alone(ip, base)).map(|&(ip, ..)| ip).collect()
+}
+
+/// Puts those phones back into AirDrop under their own name.
+fn drop_spare_numbers(
+    peers: &mut HashMap<std::net::Ipv4Addr, Peer>,
+    tls: &tokio_rustls::TlsAcceptor,
+    spool: &std::path::Path,
+    send_tx: &mpsc::Sender<SendInfo>,
+    rqs: &RQS,
+) {
+    let listed: Vec<_> = peers.iter().map(|(ip, p)| (*ip, p.name.as_str(), p.base.as_str())).collect();
+    for ip in spare_numbers(&listed) {
+        let Some(old) = peers.remove(&ip) else { continue };
+        let addr = old.addr.lock().unwrap().clone();
+        match add_peer(ip, &old.base, old.router_name.clone(), &addr, tls, spool, send_tx, rqs) {
+            Ok(p) => {
+                log::info!("{} is now shown as {}", old.name, p.name);
+                peers.insert(ip, p);
+            }
+            Err(e) => log::warn!("could not rename {} in AirDrop: {e:#}", old.name),
+        }
+    }
 }
 
 fn add_peer(
@@ -238,7 +280,7 @@ fn add_peer(
         })
     };
     let (ad, server) = advertise_peer(&ip.to_string(), name, forward, tls, spool)?;
-    Ok(Peer { name: name.to_string(), router_name, addr, _ad: ad, server })
+    Ok(Peer { name: name.to_string(), base: name.to_string(), router_name, addr, _ad: ad, server })
 }
 
 /// Name shown in AirDrop, marked so it doesn't pass for an Apple device. Finder's share panel has
@@ -406,7 +448,7 @@ async fn doctor(names: names::Names, qr: qr::Key) -> Result<()> {
         }
     }
     for (ip, (name, router_name)) in &found {
-        match (name, names::known(names.get(ip), router_name.as_deref())) {
+        match (name, names.known(ip, router_name.as_deref())) {
             (Some(n), _) => println!("  • {n} ({ip})"),
             (None, Some((n, source))) => println!("  • {n} ({ip}, hidden; name {source})"),
             (None, None) => println!("  • Android phone ({ip}, hidden; send one file from it to learn its name)"),
@@ -425,7 +467,7 @@ async fn doctor(names: names::Names, qr: qr::Key) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{airdrop_name, distinct_name};
+    use super::{airdrop_name, distinct_name, spare_numbers};
 
     #[test]
     fn marker_follows_the_name() {
@@ -439,10 +481,24 @@ mod tests {
         assert_eq!(name(None, &["Pixel 9"]), "Pixel 9 20");
         assert_eq!(name(None, &["pixel 9"]), "Pixel 9 20");
         assert_eq!(name(Some("Android 20"), &["Pixel 9"]), "Pixel 9 20");
-        // Entries already shown keep their name, whoever comes or goes.
+        // Entries already shown keep their name here; see `number_goes_when_the_name_is_free`.
         assert_eq!(name(Some("Pixel 9"), &["Pixel 9"]), "Pixel 9");
         assert_eq!(name(Some("pixel 9"), &["Pixel 9"]), "Pixel 9");
         assert_eq!(name(Some("Pixel 9 20"), &[]), "Pixel 9 20");
         assert_eq!(name(Some("pixel 9 20"), &[]), "Pixel 9 20");
+    }
+
+    #[test]
+    fn number_goes_when_the_name_is_free() {
+        let ip = |last| std::net::Ipv4Addr::new(192, 168, 0, last);
+        let first = (ip(10), "Pixel 9", "Pixel 9");
+        let second = (ip(20), "Pixel 9 20", "Pixel 9");
+        let third = (ip(30), "Pixel 9 30", "pixel 9");
+        let other = (ip(40), "Galaxy A56", "Galaxy A56");
+        assert!(spare_numbers(&[first, second, other]).is_empty());
+        assert_eq!(spare_numbers(&[second, other]), [ip(20)]);
+        // Two phones still share the name: both keep their numbers.
+        assert!(spare_numbers(&[second, third]).is_empty());
+        assert!(spare_numbers(&[first, other]).is_empty());
     }
 }

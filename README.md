@@ -160,7 +160,7 @@ DropBridge is free and open source. If it saves you time, you can help keep it g
 
 ### v0.2.2
 
-- Enhancement: A phone that hides its name shows under the name your Wi-Fi router knows it by, when there is one. It keeps that name when its IP changes, for example with a randomized MAC address. A name remembered for an IP no longer sticks to another phone that gets this IP later. When two phones have the same name, the second one also shows the last number of its IP.
+- Enhancement: A phone that hides its name shows under the name your Wi-Fi router knows it by, when there is one. It keeps that name when its IP changes, for example with a randomized MAC address. A name the phone has told DropBridge itself still comes first, until the router gives that IP another name. When two phones have the same name, the second one also shows the last number of its IP while both are listed.
 
 </details>
 
