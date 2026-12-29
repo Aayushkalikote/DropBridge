@@ -53,6 +53,10 @@ If macOS asks about **local network** access, click **Allow**.
 
 Keep the phone **unlocked**: Android hides Quick Share while the screen is off.
 
+The 🌉 icon in the menu bar shows the phones in AirDrop and recent transfers. It also has the QR code, quick checks, and settings: accept without asking, and the download folder.
+
+To get DropBridge in Spotlight, Launchpad and Finder, run `dropbridge install-app` once. Opening the DropBridge app then shows the menu, also after **Hide icon**, and starts DropBridge if it isn't running.
+
 ## Update
 
 DropBridge shows a macOS notification when a new release is out. To update:
@@ -70,7 +74,8 @@ brew services restart dropbridge
 ```sh
 brew services stop dropbridge
 brew uninstall dropbridge
-rm -rf ~/Library/Application\ Support/dropbridge ~/Library/Caches/dropbridge  # optional: certificate and remembered phone names
+rm -rf ~/Applications/DropBridge.app  # if you ran dropbridge install-app
+rm -rf ~/Library/Application\ Support/dropbridge ~/Library/Caches/dropbridge  # optional: certificate, settings and remembered phone names
 ```
 
 ---
@@ -101,6 +106,8 @@ It checks Wi-Fi, AirDrop and the background service, and lists the phones it can
 dropbridge [--auto-accept] [--download-dir <path>] [--test-peer]
 dropbridge doctor
 dropbridge qr [<file>...]
+dropbridge menu
+dropbridge install-app
 ```
 
 | Option | Effect |
@@ -109,8 +116,10 @@ dropbridge qr [<file>...]
 | `--download-dir <path>` | Where incoming files go (default `~/Downloads`). |
 | `--test-peer` | Adds a "dropbridge test" device to AirDrop. It checks the Mac side without a phone. |
 | `qr [<file>...]` | Prints a QR code. The files go to the phone that scans it. Without files, the phone shows up in AirDrop. |
+| `menu` | Shows the menu bar icon and opens the menu, also after **Hide icon**. Starts DropBridge if it isn't running. |
+| `install-app` | Adds DropBridge.app to `~/Applications`. Opening it does the same as `dropbridge menu`. |
 
-To use an option, run `brew services stop dropbridge` and start `dropbridge` with the option yourself.
+The menu bar icon changes **Accept files without asking** and the download folder for the background service; they are saved in `~/Library/Application Support/dropbridge/settings`. Options given on the command line win for that run.
 
 </details>
 
@@ -156,11 +165,18 @@ DropBridge is free and open source. If it saves you time, you can help keep it g
 ## Changelog
 
 <details>
-<summary><b>v0.2.2</b></summary>
+<summary><b>v1.0.0</b></summary>
 
-### v0.2.2
+### v1.0.0
 
-- Enhancement: A phone that hides its name shows under the name your Wi-Fi router knows it by, when there is one. It keeps that name when its IP changes, for example with a randomized MAC address. A name the phone has told DropBridge itself still comes first, until the router gives that IP another name. When two phones have the same name, the second one also shows the last number of its IP while both are listed.
+- Feature: Menu bar app. See your phones and recent transfers, refresh the list, show the QR code and change settings.
+- Feature: DropBridge in Spotlight. Run `dropbridge install-app` once, then open DropBridge like any other app.
+- Feature: Settings that stay. Set the download folder and "Accept without asking" in the menu.
+- Enhancement: Real phone names. A phone that hides its name now shows the name your Wi-Fi router knows, such as "Galaxy A56" instead of "Android 165".
+- Fix: Phones leave quickly. A phone that goes off the Wi-Fi disappears within seconds, not after up to 75 minutes.
+- Fix: No duplicate phones. A phone that gets a new IP address is no longer listed twice.
+- Fix: No endless "Sending". Sending to a phone that has left fails within about 30 seconds, not 10 minutes.
+- Fix: One DropBridge at a time. Starting a second copy no longer shows every phone twice.
 
 </details>
 

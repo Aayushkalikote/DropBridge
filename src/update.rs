@@ -30,6 +30,7 @@ pub async fn watch(seen: PathBuf) {
     loop {
         tick.tick().await;
         let Some(v) = available().await else { continue };
+        crate::menu::set_update(v.clone());
         if std::fs::read_to_string(&seen).ok().as_deref() == Some(v.as_str()) {
             continue;
         }

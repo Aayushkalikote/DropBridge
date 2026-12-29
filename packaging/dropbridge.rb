@@ -47,6 +47,9 @@ class Dropbridge < Formula
 
       On the phone: same Wi-Fi, Quick Share → Everyone. Then check with:
         dropbridge doctor
+
+      To open DropBridge from Spotlight and Launchpad, add the app once:
+        dropbridge install-app
     EOS
   end
 

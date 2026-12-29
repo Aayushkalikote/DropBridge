@@ -107,6 +107,7 @@ async fn handle<S: AsyncRead + tokio::io::AsyncWrite + Unpin>(stream: S, rx: &Re
         let (status, reply) = match req.path.as_str() {
             "/Discover" => {
                 body.drain(&mut conn).await?;
+                crate::discovery::watched();
                 (200, discover_reply(rx)?)
             }
             "/Ask" => {

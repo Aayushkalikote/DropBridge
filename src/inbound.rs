@@ -11,7 +11,7 @@ use rqs_lib::{DeviceType, State};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc};
 
-use crate::notify;
+use crate::{menu, notify, settings};
 
 /// Longest file list and text preview the dialog shows.
 const LIST_MAX: usize = 10;
@@ -26,7 +26,7 @@ struct Pick {
     first: Option<PathBuf>,
 }
 
-pub async fn run(msgs: broadcast::Sender<ChannelMessage>, auto_accept: bool, learn: mpsc::Sender<(Ipv4Addr, String)>) {
+pub async fn run(msgs: broadcast::Sender<ChannelMessage>, learn: mpsc::Sender<(Ipv4Addr, String)>) {
     let mut rx = msgs.subscribe();
     // Ids being asked about or accepted; consent messages repeat while the dialog is open.
     let picks: Arc<Mutex<HashMap<String, Option<Pick>>>> = Arc::default();
@@ -53,7 +53,7 @@ pub async fn run(msgs: broadcast::Sender<ChannelMessage>, auto_accept: bool, lea
                 // Keep an earlier answer: consent messages can repeat after it.
                 if let std::collections::hash_map::Entry::Vacant(e) = picks.lock().unwrap().entry(m.id.clone()) {
                     e.insert(None);
-                    tokio::spawn(consent(msgs.clone(), picks.clone(), m, from, auto_accept));
+                    tokio::spawn(consent(msgs.clone(), picks.clone(), m, from));
                 }
             }
             Some(State::Finished) => {
@@ -73,7 +73,6 @@ async fn consent(
     picks: Arc<Mutex<HashMap<String, Option<Pick>>>>,
     m: ChannelMessage,
     from: String,
-    auto_accept: bool,
 ) {
     let (id, meta) = (m.id.clone(), m.meta.clone().unwrap_or_default());
     let files = meta.files.clone().unwrap_or_default();
@@ -82,10 +81,14 @@ async fn consent(
         log::warn!("declined a transfer from {from}: unsafe file name {bad:?}");
         notify("Quick Share", &format!("Declined a file from {from}: its name is unsafe")).await;
         None
-    } else if auto_accept {
+    } else if settings::get().auto_accept {
         Some(false)
     } else {
-        ask(&consent_text(&from, &m), !files.is_empty()).await
+        let answer = ask(&consent_text(&from, &m), !files.is_empty()).await;
+        if answer.is_none() {
+            menu::record(&files, &from, false, "Declined");
+        }
+        answer
     };
     if let Some(show) = answer {
         let first = meta.destination.as_deref().zip(files.first()).map(|(dir, f)| saved_path(Path::new(dir), f));
@@ -104,10 +107,12 @@ async fn finished(m: &ChannelMessage, from: &str, pick: Pick) {
             "Wifi" => {
                 let ssid = meta.text_description.clone().unwrap_or_default();
                 copy(wifi_password(text, &ssid)).await;
+                menu::record(&[format!("Wi-Fi password for {ssid}")], from, false, "Copied");
                 notify("Quick Share", &format!("Password for Wi-Fi \"{ssid}\" from {from} copied")).await;
             }
             "Url" => {
                 copy(text).await;
+                menu::record(&[short(text, 80)], from, false, "Copied");
                 notify("Quick Share", &format!("Link from {from} copied: {}", short(text, 80))).await;
                 if pick.show && is_web_link(text) {
                     open(&[text.trim()]).await;
@@ -115,12 +120,14 @@ async fn finished(m: &ChannelMessage, from: &str, pick: Pick) {
             }
             _ => {
                 copy(text).await;
+                menu::record(&["Text".into()], from, false, "Copied");
                 notify("Quick Share", &format!("Text from {from} copied")).await;
             }
         }
         return;
     }
     let files = meta.files.clone().unwrap_or_default();
+    menu::record(&files, from, false, "Received");
     notify("Quick Share", &received_text(&files, from)).await;
     if pick.show {
         match pick.first.filter(|p| p.exists()) {
