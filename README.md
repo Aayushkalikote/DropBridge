@@ -169,13 +169,14 @@ DropBridge is free and open source. If it saves you time, you can help keep it g
 
 ### v1.0.0
 
-- Feature: A menu bar icon shows the phones in AirDrop, recent transfers and new versions. It has a refresh button, the QR code, quick checks and settings: accept files without asking, and the download folder. The background service keeps these settings, so options no longer need a manual start.
-- Feature: **Hide icon** and **Stop** in the menu. `dropbridge menu` brings the icon back.
-- Feature: `dropbridge install-app` adds a DropBridge app to `~/Applications`, so it shows up in Spotlight and Launchpad. Opening it shows the menu and starts DropBridge if needed.
-- Fix: A phone that gets a new IP address no longer stays in AirDrop a second time under the old one until DropBridge restarts.
-- Fix: A phone whose Wi-Fi is switched off or out of range leaves AirDrop within seconds while you are looking at it, instead of up to 75 minutes, and comes back when it reconnects. Sending to it fails within half a minute instead of showing "Sending" for 10 minutes.
-- Fix: Starting a second DropBridge while one runs stops with a message, instead of showing every phone twice in AirDrop.
-- Enhancement: A phone that hides its name shows under the name your Wi-Fi router knows it by, when there is one. It keeps that name when its IP changes, for example with a randomized MAC address. A name the phone has told DropBridge itself still comes first, until the router gives that IP another name. When two phones have the same name, the second one also shows the last number of its IP while both are listed.
+- Feature: **Menu bar app.** See your phones and recent transfers, refresh the list, show the QR code and change settings.
+- Feature: **DropBridge in Spotlight.** Run `dropbridge install-app` once, then open DropBridge like any other app.
+- Feature: **Settings that stay.** Set the download folder and "Accept without asking" in the menu.
+- Enhancement: **Real phone names.** A phone that hides its name now shows the name your Wi-Fi router knows, such as "Galaxy A56" instead of "Android 165". Thanks to @oenderg (#40).
+- Fix: **Phones leave quickly.** A phone that goes off the Wi-Fi disappears within seconds, not after up to 75 minutes.
+- Fix: **No duplicate phones.** A phone that gets a new IP address is no longer listed twice. Thanks to @oenderg for the report (#41).
+- Fix: **No endless "Sending".** Sending to a phone that has left fails within about 30 seconds, not 10 minutes.
+- Fix: **One DropBridge at a time.** Starting a second copy no longer shows every phone twice.
 
 </details>
 
