@@ -172,9 +172,9 @@ DropBridge is free and open source. If it saves you time, you can help keep it g
 - Feature: Menu bar app. See your phones and recent transfers, refresh the list, show the QR code and change settings.
 - Feature: DropBridge in Spotlight. Run `dropbridge install-app` once, then open DropBridge like any other app.
 - Feature: Settings that stay. Set the download folder and "Accept without asking" in the menu.
-- Enhancement: Real phone names. A phone that hides its name now shows the name your Wi-Fi router knows, such as "Galaxy A56" instead of "Android 165". Thanks to @oenderg (#40).
+- Enhancement: Real phone names. A phone that hides its name now shows the name your Wi-Fi router knows, such as "Galaxy A56" instead of "Android 165".
 - Fix: Phones leave quickly. A phone that goes off the Wi-Fi disappears within seconds, not after up to 75 minutes.
-- Fix: No duplicate phones. A phone that gets a new IP address is no longer listed twice. Thanks to @oenderg for the report (#41).
+- Fix: No duplicate phones. A phone that gets a new IP address is no longer listed twice.
 - Fix: No endless "Sending". Sending to a phone that has left fails within about 30 seconds, not 10 minutes.
 - Fix: One DropBridge at a time. Starting a second copy no longer shows every phone twice.
 
