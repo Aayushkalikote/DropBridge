@@ -461,7 +461,15 @@ async fn send_files(
             }
         }
     };
-    let sent = tokio::time::timeout(SEND_TIMEOUT, wait).await.context("no answer from the phone").and_then(|r| r);
+    // rqs_lib reports nothing when it can't connect, or when the phone drops off the Wi-Fi midway.
+    let gone = async {
+        let Some(ip) = addr.rsplit_once(':').and_then(|(ip, _)| ip.parse().ok()) else { return std::future::pending().await };
+        discovery::gone(ip).await
+    };
+    let sent = tokio::select! {
+        r = tokio::time::timeout(SEND_TIMEOUT, wait) => r.context("no answer from the phone").and_then(|r| r),
+        _ = gone => Err(anyhow::anyhow!("{name} is not on this Wi-Fi any more")),
+    };
     let status = match &sent {
         Ok(()) => "Sent",
         Err(e) if e.to_string().starts_with("declined") => "Declined",

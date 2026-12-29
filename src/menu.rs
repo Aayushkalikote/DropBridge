@@ -14,7 +14,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSImage, NSModalResponseOK, NSOpenPanel, NSPanel,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSColor, NSImage, NSModalResponseOK, NSOpenPanel, NSPanel,
     NSPopUpMenuWindowLevel, NSScreen, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindowCollectionBehavior,
     NSWindowDelegate, NSWindowStyleMask,
 };
@@ -26,8 +26,9 @@ use crate::settings;
 
 const HTML: &str = include_str!("menu.html");
 const WIDTH: f64 = 380.0;
-/// Menu bar template image (black on clear; macOS tints it).
-const ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round"><path d="M2 16h20M4 16v-5M20 16v-5M2 11c5-5 15-5 20 0M8 16v-6M12 16v-7M16 16v-6"/></svg>"#;
+/// Menu bar template image (black on clear; macOS tints it): the logo from `assets/icon.swift`,
+/// without its tile.
+const ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="18" viewBox="187 286 650 487" fill="none" stroke="black" stroke-linecap="round"><path stroke-width="44" d="M285.8 577.6A250 250 0 0 1 738.2 577.6M220 624H804"/><path stroke-width="30" d="M362 624V494M662 624V494"/><path fill="black" stroke="none" d="M512 434.8L464.1 523.7A52 52 0 1 0 559.9 523.7Z"/></svg>"#;
 const RECENT_MAX: usize = 5;
 
 /// What the menu asks the service to do.
@@ -115,7 +116,8 @@ pub fn run(mtm: MainThreadMarker, commands: mpsc::UnboundedSender<Command>, qr_u
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     MENU.with(|m| {
-        let _ = m.set(Menu::new(mtm));
+        let menu = m.get_or_init(|| Menu::new(mtm));
+        app.setDelegate(Some(ProtocolObject::from_ref(&**menu)));
     });
     app.run();
     std::process::exit(0)
@@ -169,6 +171,16 @@ define_class!(
         #[unsafe(method(windowDidResignKey:))]
         fn did_resign_key(&self, _note: &NSNotification) {
             self.close();
+        }
+    }
+
+    unsafe impl NSApplicationDelegate for Menu {
+        /// A DropBridge started by DropBridge.app counts as that app, so opening it again
+        /// comes here instead of running the launcher.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
+            show();
+            false
         }
     }
 
@@ -255,6 +267,8 @@ impl Menu {
 
     fn open(&self) {
         let Some(panel) = self.ivars().panel.get() else { return };
+        crate::discovery::watched();
+        crate::discovery::refresh();
         self.eval("opened()");
         self.refresh();
         panel.setFrame_display(self.place(panel.frame().size.height), true);
@@ -299,7 +313,12 @@ impl Menu {
             }
         };
         match msg {
-            "refresh" => {}
+            "refresh" => {
+                if self.ivars().panel.get().is_some_and(|p| p.isVisible()) {
+                    crate::discovery::watched();
+                }
+            }
+            "sync" => crate::discovery::refresh(),
             "close" => return self.close(),
             "auto:on" | "auto:off" => settings::update(|s| s.auto_accept = msg == "auto:on"),
             "folder" => {
