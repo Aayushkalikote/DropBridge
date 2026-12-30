@@ -20,6 +20,7 @@
   .sync { width: 26px; height: 26px; margin: -5px -5px -5px 0; }
   .search { position: relative; }
   .search .sync { position: absolute; top: 8px; right: 8px; margin: 0; }
+  span.sync { margin: 0; display: flex; align-items: center; justify-content: center; }
   .sync.busy svg { animation: spin .9s linear infinite; }
   .tools { display: flex; gap: 2px; }
   .tool { width: 32px; height: 32px; padding: 0; border-radius: 8px; background: transparent; color: #c7c7cc; display: flex; align-items: center; justify-content: center; }
@@ -121,7 +122,19 @@ function home() {
     : { text: 'It keeps running. Open the DropBridge app or run <code>dropbridge menu</code> to bring the icon back.', title: 'Hide the menu icon?', label: 'Hide', cls: 'primary' };
   const sync = `<button class="tool sync${ui.syncing ? ' busy' : ''}" aria-label="Refresh devices" title="Refresh devices" data-act="sync">${svg('sync', 15, 2)}</button>`;
   const done = ['Sent', 'Received', 'Copied'];
+  const copy = `<button class="btn" data-act="copy">${ui.copied ? 'Copied' : 'Copy'}</button>`;
+  const command = '<code class="sub">brew upgrade dropbridge</code>';
+  const [text, button] = {
+    idle: ['<div class="sub">Restarts DropBridge when done</div>', '<button class="btn primary" data-act="update">Update</button>'],
+    running: ['<div class="sub">Updating, this can take a minute</div>', `<span class="sync busy" role="img" aria-label="Updating">${svg('sync', 18, 2)}</span>`],
+    failed: [`<div class="sub orange">Update failed. Run it in Terminal:</div>${command}`, copy],
+    manual: [command, copy],
+  }[data.upgrade];
   return `
+    ${data.update ? `<section class="card blue">
+      <div class="grow"><div class="name">DropBridge ${esc(data.update)} is available</div>${text}</div>
+      ${button}
+    </section>` : ''}
     ${data.phones.length ? `<section class="card">
       <div class="row"><h2 class="grow">Device list</h2>${sync}</div>
       ${data.phones.map(p => row(`p:${p.name}`, `<div class="tile on">${svg('phone')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${esc(p.detail)}</div></div>`)).join('')}
@@ -140,10 +153,6 @@ function home() {
     </section>`}
     ${data.recent.length ? `<section class="card" aria-label="Recent transfers">
       ${data.recent.map(r => row(`t:${r.at}:${r.file}`, `<div class="tile${done.includes(r.status) ? ' on' : ''}" title="${r.sent ? 'Sent' : 'Received'}">${svg(r.sent ? 'sent' : 'received', 16, 2)}</div><div class="grow"><div class="name">${esc(r.file)}</div><div class="sub">${r.sent ? 'to' : 'from'} ${esc(r.peer)} · ${done.includes(r.status) ? ago(r.at) : `<span class="orange">${esc(r.status)}</span>`}</div></div>`)).join('')}
-    </section>` : ''}
-    ${data.update ? `<section class="card blue">
-      <div class="grow"><div class="name">${esc(data.update)} is out</div><code class="sub">brew upgrade dropbridge</code></div>
-      <button class="btn" data-act="copy">${ui.copied ? 'Copied' : 'Copy'}</button>
     </section>` : ''}
     ${ui.confirm ? `
       <section class="card new">
@@ -232,6 +241,7 @@ function opened() { shown = ''; seen = null; enter(); set({ view: 'home', confir
 
 const actions = {
   go: (el) => { enter(); set({ view: el.dataset.view, confirm: null }); },
+  update: () => { post('update'); },
   copy: () => { post('copy'); set({ copied: true }); },
   sync: () => {
     if (ui.syncing) return;
