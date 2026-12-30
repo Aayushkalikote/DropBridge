@@ -98,13 +98,14 @@ pub fn set_update(version: String) {
 }
 
 /// Installs the new version in the background, then restarts into it.
-fn start_upgrade(prefix: std::path::PathBuf) {
+pub fn start_upgrade(prefix: std::path::PathBuf) {
     if std::mem::replace(&mut STATE.lock().unwrap().upgrade, Upgrade::Running) == Upgrade::Running {
         return;
     }
     std::thread::spawn(move || match crate::update::upgrade(&prefix) {
         Ok(()) => {
             log::info!("updated; restarting");
+            let _ = crate::notification("DropBridge", "DropBridge was updated.").status();
             if let Some(tx) = COMMANDS.get() {
                 let _ = tx.send(Command::Restart);
             }
@@ -112,6 +113,7 @@ fn start_upgrade(prefix: std::path::PathBuf) {
         Err(e) => {
             log::warn!("update failed: {e:#}");
             STATE.lock().unwrap().upgrade = Upgrade::Failed;
+            let _ = crate::notification("DropBridge", "The update failed. Open the DropBridge menu to see what to do.").status();
         }
     });
 }

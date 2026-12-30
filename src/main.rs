@@ -481,10 +481,14 @@ async fn send_files(
 }
 
 async fn notify(title: &str, text: &str) {
-    let _ = tokio::process::Command::new("/usr/bin/osascript")
-        .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, text])
-        .status()
-        .await;
+    let _ = tokio::process::Command::from(notification(title, text)).status().await;
+}
+
+/// The command that shows a macOS notification.
+fn notification(title: &str, text: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new("/usr/bin/osascript");
+    cmd.args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, text]);
+    cmd
 }
 
 /// `dropbridge qr`: scanning the code makes a phone advertise itself, name included, so the

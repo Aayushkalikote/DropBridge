@@ -53,28 +53,59 @@ pub fn upgrade(prefix: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Checks a minute after start, then hourly and when the menu opens; notifies once per new version (`seen` remembers it).
+/// Checks a minute after start, then hourly and when the menu opens; asks once per new version (`seen` remembers it).
 pub async fn watch(seen: PathBuf) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(60), EVERY);
     let mut last: Option<Instant> = None;
     loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            _ = MENU_OPENED.notified() => {}
-        }
+        let in_menu = tokio::select! {
+            _ = tick.tick() => false,
+            _ = MENU_OPENED.notified() => true,
+        };
         if last.is_some_and(|t| t.elapsed() < MIN_GAP) {
             continue;
         }
         last = Some(Instant::now());
         let Some(v) = available().await else { continue };
         crate::menu::set_update(v.clone());
-        if std::fs::read_to_string(&seen).ok().as_deref() == Some(v.as_str()) {
+        // The open menu shows the update itself.
+        if in_menu || std::fs::read_to_string(&seen).ok().as_deref() == Some(v.as_str()) {
             continue;
         }
         log::info!("DropBridge {v} is available (running {CURRENT})");
-        crate::notify("DropBridge", &format!("Version {v} is available. Update it from the DropBridge menu.")).await;
+        let update = match crate::app::homebrew() {
+            Some(prefix) => match ask(&v).await {
+                Some(yes) => yes.then_some(prefix),
+                None => continue, // not answered: ask again at the next check
+            },
+            None => {
+                crate::notify("DropBridge", &format!("Version {v} is available.")).await;
+                None
+            }
+        };
         let _ = std::fs::write(&seen, &v);
+        if let Some(prefix) = update {
+            crate::menu::start_upgrade(prefix);
+        }
     }
+}
+
+/// Update/Later dialog; notifications sent by osascript can't have buttons. None: it was not answered.
+async fn ask(version: &str) -> Option<bool> {
+    let icon = crate::app::icon();
+    let with_icon = if icon.is_some() { "with icon (POSIX file (item 2 of argv))" } else { "" };
+    let dialog = format!(
+        r#"display dialog (item 1 of argv) with title "DropBridge" {with_icon} buttons {{"Later", "Update"}} default button "Update""#
+    );
+    let out = tokio::process::Command::new("/usr/bin/osascript")
+        .args(["-e", "on run argv", "-e", &dialog, "-e", "end run"])
+        .arg(format!("DropBridge {version} is available.\n\nUpdating can take a minute. DropBridge restarts when done."))
+        .args(icon)
+        .kill_on_drop(true) // no dialog left behind after a restart
+        .output()
+        .await
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).contains("button returned:Update"))
 }
 
 #[cfg(test)]

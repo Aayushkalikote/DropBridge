@@ -90,6 +90,12 @@ pub fn homebrew() -> Option<PathBuf> {
     brew_prefix(&std::env::current_exe().ok()?.canonicalize().ok()?)
 }
 
+/// The installed app's icon file, for dialogs.
+pub fn icon() -> Option<PathBuf> {
+    let own = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Applications");
+    [PathBuf::from("/Applications"), own].map(|d| d.join("DropBridge.app/Contents/Resources/DropBridge.icns")).into_iter().find(|p| p.exists())
+}
+
 /// Homebrew's prefix if `exe` is a Homebrew-installed DropBridge (`<prefix>/Cellar/dropbridge/<version>/...`).
 fn brew_prefix(exe: &Path) -> Option<PathBuf> {
     let s = exe.to_str()?;
