@@ -170,6 +170,7 @@ DropBridge is free and open source. If it saves you time, you can help keep it g
 ### v1.0.1
 
 - Feature: Update button. When a new version is out, click **Update** in the menu; no Terminal needed.
+- Enhancement: Faster update news. DropBridge looks for a new version every hour and when you open its menu, instead of once a day, and notifies you.
 - Fix: The app installs itself. DropBridge now adds its app to your Applications folder when it starts, so there is no extra command to run.
 - Fix: The app shows up in Finder. It was in a separate Applications folder inside your home folder; that copy is removed.
 

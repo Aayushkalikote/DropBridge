@@ -3,12 +3,22 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Context, Result};
 
 const LATEST: &str = "https://github.com/Aayushkalikote/dropbridge/releases/latest";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const EVERY: Duration = Duration::from_secs(3600);
+/// Opening the menu checks too, but not more often than this.
+const MIN_GAP: Duration = Duration::from_secs(5 * 60);
+
+static MENU_OPENED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// The menu was opened: look for a new version now.
+pub fn check_soon() {
+    MENU_OPENED.notify_one();
+}
 
 /// Newest release version if it is newer than this build. GitHub redirects the "latest" page
 /// to `.../releases/tag/vX.Y.Z`, which skips pre-releases and needs no API token.
@@ -43,11 +53,19 @@ pub fn upgrade(prefix: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Checks a minute after start, then daily; notifies once per new version (`seen` remembers it).
+/// Checks a minute after start, then hourly and when the menu opens; notifies once per new version (`seen` remembers it).
 pub async fn watch(seen: PathBuf) {
-    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(60), Duration::from_secs(24 * 3600));
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(60), EVERY);
+    let mut last: Option<Instant> = None;
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = MENU_OPENED.notified() => {}
+        }
+        if last.is_some_and(|t| t.elapsed() < MIN_GAP) {
+            continue;
+        }
+        last = Some(Instant::now());
         let Some(v) = available().await else { continue };
         crate::menu::set_update(v.clone());
         if std::fs::read_to_string(&seen).ok().as_deref() == Some(v.as_str()) {

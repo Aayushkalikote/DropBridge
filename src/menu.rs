@@ -299,6 +299,7 @@ impl Menu {
         let Some(panel) = self.ivars().panel.get() else { return };
         crate::discovery::watched();
         crate::discovery::refresh();
+        crate::update::check_soon();
         self.eval("opened()");
         self.refresh();
         panel.setFrame_display(self.place(panel.frame().size.height), true);
