@@ -42,7 +42,7 @@ USAGE: dropbridge [--auto-accept] [--download-dir <path>] [--test-peer]
                               show a QR code to scan on a phone that doesn't show up in AirDrop;
                               with files, send them as soon as the phone has scanned it
        dropbridge menu        show the menu bar icon and open the menu (starts DropBridge if needed)
-       dropbridge install-app add DropBridge.app to ~/Applications; opening it runs `dropbridge menu`
+       dropbridge install-app add DropBridge.app to Applications (Homebrew installs do this on their own)
 
   --auto-accept          accept incoming Quick Share files without asking
   --download-dir <path>  where incoming files go (default: ~/Downloads)
@@ -145,6 +145,7 @@ fn main() -> Result<()> {
         let pid = app::running(&support).map_or_else(String::new, |p| format!(" (pid {p})"));
         bail!("DropBridge is already running{pid}. To open its menu: dropbridge menu");
     };
+    app::ensure(&home);
     if opts.auto_accept {
         settings::set_for_run(|s| s.auto_accept = true);
     }

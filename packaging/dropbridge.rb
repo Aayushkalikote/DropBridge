@@ -39,7 +39,7 @@ class Dropbridge < Formula
     changes = pkgshare/"changes.txt"
     news = changes.exist? ? "🎉 What's new in DropBridge #{version}:\n#{changes.read.gsub(/^/, "  ")}\n\n" : ""
     news + <<~EOS
-      Start it now and at every login:
+      Start it now and at every login; this also adds DropBridge to your Applications folder:
         brew services start dropbridge
 
       After an upgrade, load the new version:
@@ -47,9 +47,6 @@ class Dropbridge < Formula
 
       On the phone: same Wi-Fi, Quick Share → Everyone. Then check with:
         dropbridge doctor
-
-      To open DropBridge from Spotlight and Launchpad, add the app once:
-        dropbridge install-app
     EOS
   end
 

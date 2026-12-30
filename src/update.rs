@@ -1,7 +1,11 @@
-//! Tells the user when a newer release is out; Homebrew only upgrades when asked.
+//! Tells the user when a newer release is out, and installs it from the menu with Homebrew,
+//! which only upgrades when asked.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
+
+use anyhow::{ensure, Context, Result};
 
 const LATEST: &str = "https://github.com/Aayushkalikote/dropbridge/releases/latest";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -24,6 +28,21 @@ fn newer(latest: &str, current: &str) -> bool {
     matches!((parse(latest), parse(current)), (Some(l), Some(c)) if l > c)
 }
 
+/// Upgrades the DropBridge installed under Homebrew's `prefix`. Takes a while; the new version runs
+/// after a restart. Homebrew's output goes to the service's log.
+pub fn upgrade(prefix: &Path) -> Result<()> {
+    let brew = |args: &[&str]| {
+        Command::new(prefix.join("bin/brew")).args(args).env("HOMEBREW_NO_ASK", "1").stdin(Stdio::null()).status().context("running brew")
+    };
+    // Also fails when an unrelated tap can't update, so only the version check below decides.
+    brew(&["update"])?;
+    ensure!(brew(&["upgrade", "dropbridge"])?.success(), "brew upgrade failed");
+    let out = Command::new(prefix.join("bin/dropbridge")).arg("--version").output()?;
+    let version = String::from_utf8_lossy(&out.stdout).trim().trim_start_matches("dropbridge ").to_string();
+    ensure!(newer(&version, CURRENT), "Homebrew still has version {version}");
+    Ok(())
+}
+
 /// Checks a minute after start, then daily; notifies once per new version (`seen` remembers it).
 pub async fn watch(seen: PathBuf) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(60), Duration::from_secs(24 * 3600));
@@ -35,7 +54,7 @@ pub async fn watch(seen: PathBuf) {
             continue;
         }
         log::info!("DropBridge {v} is available (running {CURRENT})");
-        crate::notify("DropBridge", &format!("Version {v} is available. Update: brew upgrade dropbridge")).await;
+        crate::notify("DropBridge", &format!("Version {v} is available. Update it from the DropBridge menu.")).await;
         let _ = std::fs::write(&seen, &v);
     }
 }

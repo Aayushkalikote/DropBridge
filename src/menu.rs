@@ -52,10 +52,21 @@ struct Snapshot {
     phones: Vec<(String, String)>,
     recent: VecDeque<Transfer>,
     update: Option<String>,
+    upgrade: Upgrade,
 }
 
-static STATE: Mutex<Snapshot> = Mutex::new(Snapshot { phones: Vec::new(), recent: VecDeque::new(), update: None });
+/// How the update started from the menu is going.
+#[derive(Clone, Copy, PartialEq)]
+enum Upgrade {
+    Idle,
+    Running,
+    Failed,
+}
+
+static STATE: Mutex<Snapshot> = Mutex::new(Snapshot { phones: Vec::new(), recent: VecDeque::new(), update: None, upgrade: Upgrade::Idle });
 static COMMANDS: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
+/// Homebrew installs can update from the menu.
+static HOMEBREW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::app::homebrew().is_some());
 static QR_SVG: OnceLock<String> = OnceLock::new();
 
 thread_local! {
@@ -84,6 +95,25 @@ pub fn set_phones(phones: Vec<(String, String)>) {
 
 pub fn set_update(version: String) {
     STATE.lock().unwrap().update = Some(version);
+}
+
+/// Installs the new version in the background, then restarts into it.
+fn start_upgrade(prefix: std::path::PathBuf) {
+    if std::mem::replace(&mut STATE.lock().unwrap().upgrade, Upgrade::Running) == Upgrade::Running {
+        return;
+    }
+    std::thread::spawn(move || match crate::update::upgrade(&prefix) {
+        Ok(()) => {
+            log::info!("updated; restarting");
+            if let Some(tx) = COMMANDS.get() {
+                let _ = tx.send(Command::Restart);
+            }
+        }
+        Err(e) => {
+            log::warn!("update failed: {e:#}");
+            STATE.lock().unwrap().upgrade = Upgrade::Failed;
+        }
+    });
 }
 
 /// Remembers a transfer for the Recent list. `files` are their names; `status` is shown as is.
@@ -327,6 +357,11 @@ impl Menu {
                     send(Command::Restart);
                 }
             }
+            "update" => {
+                if let Some(prefix) = crate::app::homebrew() {
+                    start_upgrade(prefix);
+                }
+            }
             "copy" => copy("brew upgrade dropbridge"),
             "hide" => {
                 settings::update(|s| s.menu_icon = false);
@@ -448,13 +483,19 @@ fn state_json() -> String {
     let checks: Vec<String> =
         checks.iter().map(|(l, d, ok)| format!(r#"{{"label":{},"detail":{},"ok":{ok}}}"#, json(l), json(d))).collect();
     format!(
-        r#"{{"mac":{},"version":{},"brew":{},"autoAccept":{},"folder":{},"update":{},"qr":{},"phones":[{}],"recent":[{}],"checks":[{}]}}"#,
+        r#"{{"mac":{},"version":{},"brew":{},"autoAccept":{},"folder":{},"update":{},"upgrade":{},"qr":{},"phones":[{}],"recent":[{}],"checks":[{}]}}"#,
         json(mac_name()),
         json(env!("CARGO_PKG_VERSION")),
         under_brew(),
         set.auto_accept,
         json(&folder),
         s.update.as_deref().map_or("null".into(), json),
+        json(match s.upgrade {
+            _ if !*HOMEBREW => "manual",
+            Upgrade::Idle => "idle",
+            Upgrade::Running => "running",
+            Upgrade::Failed => "failed",
+        }),
         json(QR_SVG.get().map_or("", String::as_str)),
         phones.join(","),
         recent.join(","),

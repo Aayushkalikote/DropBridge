@@ -1,4 +1,4 @@
-//! DropBridge.app in ~/Applications, and the lock that keeps one DropBridge running.
+//! DropBridge.app in /Applications, and the lock that keeps one DropBridge running.
 //!
 //! The app is a launcher: its executable is a script that runs `dropbridge menu`, which tells
 //! the running DropBridge (SIGUSR1) to show its menu bar icon and menu, or starts it. A script
@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 
 const ICON: &[u8] = include_bytes!("../assets/DropBridge.icns");
 const LOCK: &str = "dropbridge.pid";
+const BUNDLE_ID: &str = "io.github.aayushkalikote.dropbridge";
 
 fn open_lock(dir: &Path) -> std::io::Result<File> {
     OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(LOCK))
@@ -84,6 +85,11 @@ fn start() -> Result<()> {
     Ok(())
 }
 
+/// Homebrew's prefix if this DropBridge was installed with it.
+pub fn homebrew() -> Option<PathBuf> {
+    brew_prefix(&std::env::current_exe().ok()?.canonicalize().ok()?)
+}
+
 /// Homebrew's prefix if `exe` is a Homebrew-installed DropBridge (`<prefix>/Cellar/dropbridge/<version>/...`).
 fn brew_prefix(exe: &Path) -> Option<PathBuf> {
     let s = exe.to_str()?;
@@ -91,27 +97,76 @@ fn brew_prefix(exe: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(&s[..i]))
 }
 
-/// `dropbridge install-app`: writes ~/Applications/DropBridge.app.
+/// `dropbridge install-app`: adds DropBridge.app.
 pub fn install(home: &Path) -> Result<()> {
+    let app = write_app(home, Path::new("/Applications"))?;
+    println!("Added {}.\nOpen DropBridge from Spotlight or Finder to show its menu.", app.display());
+    Ok(())
+}
+
+/// Adds or updates DropBridge.app when a Homebrew-installed DropBridge starts. A formula can't do
+/// this itself: Homebrew keeps it out of /Applications.
+pub fn ensure(home: &Path) {
+    if homebrew().is_some() {
+        if let Err(e) = write_app(home, Path::new("/Applications")) {
+            log::warn!("could not add DropBridge.app: {e:#}");
+        }
+    }
+}
+
+/// Writes the app into `shared` (/Applications), which Finder and Spotlight show, or into
+/// ~/Applications if this user may not write there.
+fn write_app(home: &Path, shared: &Path) -> Result<PathBuf> {
     let exe = std::env::current_exe()?.canonicalize()?;
     // The stable `bin` link, not the versioned Cellar path that `brew upgrade` removes.
     let target = brew_prefix(&exe).map_or(exe, |p| p.join("bin/dropbridge"));
-    let app = home.join("Applications/DropBridge.app");
+    let own = home.join("Applications/DropBridge.app");
+    let app = shared.join("DropBridge.app");
+    match fill(&app, &target) {
+        Ok(()) => {
+            // Versions before 1.0.1 put it here.
+            if is_ours(&own) {
+                let _ = std::fs::remove_dir_all(&own);
+            }
+            Ok(app)
+        }
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) => {
+            fill(&own, &target)?;
+            Ok(own)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn fill(app: &Path, target: &Path) -> Result<()> {
+    anyhow::ensure!(!app.exists() || is_ours(app), "{} is another app", app.display());
     let contents = app.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS"))?;
     std::fs::create_dir_all(contents.join("Resources"))?;
-    std::fs::write(contents.join("Info.plist"), info_plist(env!("CARGO_PKG_VERSION")))?;
-    std::fs::write(contents.join("Resources/DropBridge.icns"), ICON)?;
+    put(&contents.join("Info.plist"), info_plist(env!("CARGO_PKG_VERSION")).as_bytes())?;
+    put(&contents.join("Resources/DropBridge.icns"), ICON)?;
     let script = contents.join("MacOS/DropBridge");
-    std::fs::write(&script, launcher(&target))?;
+    put(&script, launcher(target).as_bytes())?;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
-    println!("Added {}.\nOpen DropBridge from Spotlight, Launchpad or Finder to show its menu.", app.display());
     Ok(())
+}
+
+/// Writes only what changed: this runs at every start.
+fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    std::fs::write(path, bytes)
+}
+
+/// Whether `app` is a DropBridge.app written by us.
+fn is_ours(app: &Path) -> bool {
+    std::fs::read_to_string(app.join("Contents/Info.plist")).is_ok_and(|p| p.contains(BUNDLE_ID))
 }
 
 fn launcher(target: &Path) -> String {
     let quoted = target.to_string_lossy().replace('\'', r"'\''");
-    format!("#!/bin/sh\n# Opens DropBridge's menu; written by `dropbridge install-app`.\nexec '{quoted}' menu\n")
+    format!("#!/bin/sh\n# Opens DropBridge's menu; written by DropBridge.\nexec '{quoted}' menu\n")
 }
 
 fn info_plist(version: &str) -> String {
@@ -121,7 +176,7 @@ fn info_plist(version: &str) -> String {
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key><string>DropBridge</string>
-	<key>CFBundleIdentifier</key><string>io.github.aayushkalikote.dropbridge</string>
+	<key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string>
 	<key>CFBundleName</key><string>DropBridge</string>
 	<key>CFBundleDisplayName</key><string>DropBridge</string>
 	<key>CFBundleIconFile</key><string>DropBridge</string>
@@ -162,6 +217,33 @@ mod tests {
         drop(held);
         assert_eq!(running(&dir), None);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn app_goes_to_applications() {
+        let root = std::env::temp_dir().join(format!("dropbridge-test-app-{}", std::process::id()));
+        let (home, shared) = (root.join("home"), root.join("Applications"));
+        std::fs::create_dir_all(&shared).unwrap();
+        let own = home.join("Applications/DropBridge.app");
+        fill(&own, Path::new("/old")).unwrap(); // from an older version
+
+        assert_eq!(write_app(&home, &shared).unwrap(), shared.join("DropBridge.app"));
+        assert!(!own.exists(), "the old copy is gone");
+        let mode = std::fs::metadata(shared.join("DropBridge.app/Contents/MacOS/DropBridge")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+
+        // Someone else's app of that name stays as it is.
+        let plist = shared.join("DropBridge.app/Contents/Info.plist");
+        std::fs::write(&plist, "other").unwrap();
+        assert!(write_app(&home, &shared).is_err());
+        assert_eq!(std::fs::read_to_string(&plist).unwrap(), "other");
+
+        // Not allowed to write there: the user's own folder.
+        std::fs::remove_dir_all(shared.join("DropBridge.app")).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(write_app(&home, &shared).unwrap(), own);
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
